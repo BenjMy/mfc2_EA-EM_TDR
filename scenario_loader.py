@@ -154,6 +154,10 @@ class ScenarioConfig:
     temporal-only inversion behaviour without confounding spatial signal.
     Ignored when data_source == 'real'."""
 
+    homogeneous_theta: float | None    = None
+    """Synthetic generation only; used only when homogeneous is True. Uniform theta at the first epoch
+    [m3/m3] (the temporal trend is added). None = the legacy 0.05."""
+
     full_range_gradient: bool          = False
     """Synthetic generation only (ignored when homogeneous is True). When
     True, the static XZ (depth) and XY (plan-view) initial-model gradients
@@ -1196,6 +1200,15 @@ def _validate(name: str, raw: dict) -> None:
             f"Scenario '{name}': homogeneous must be a bool, got {homogeneous!r}."
         )
 
+    homogeneous_theta = raw.get("homogeneous_theta", None)
+    if homogeneous_theta is not None and (isinstance(homogeneous_theta, bool)
+                                          or not isinstance(homogeneous_theta, (int, float))
+                                          or not 0.01 <= float(homogeneous_theta) <= 0.45):
+        raise ValueError(
+            f"Scenario '{name}': homogeneous_theta must be a number in [0.01, 0.45] m3/m3 or null, "
+            f"got {homogeneous_theta!r}."
+        )
+
     full_range_gradient = raw.get("full_range_gradient", False)
     if not isinstance(full_range_gradient, bool):
         raise ValueError(
@@ -1548,6 +1561,7 @@ def load_scenario(
         tdr_noise_std     = float(raw.get("tdr_noise_std", 0.01)),
         eca_noise_level   = float(raw.get("eca_noise_level", 0.0)),
         homogeneous       = bool(raw.get("homogeneous", False)),
+        homogeneous_theta = None if raw.get("homogeneous_theta") is None else float(raw["homogeneous_theta"]),
         full_range_gradient = bool(raw.get("full_range_gradient", False)),
         xy_z_blend        = float(raw.get("xy_z_blend", 0.5)),
         invert_z_gradient = bool(raw.get("invert_z_gradient", False)),

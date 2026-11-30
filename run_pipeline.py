@@ -1876,6 +1876,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     # HOMOGENEOUS is True (mutually exclusive, same precedence as
     # step0.generate_time_lapse_dataset's own homogeneous/full_range_gradient
     # branching).
+    # Uniform theta at t0 of the homogeneous truth (scenario field ``homogeneous_theta``; None = legacy 0.05).
+    HOMOGENEOUS_THETA = getattr(cfg, "homogeneous_theta", None) if cfg is not None else None
     FULL_RANGE_GRADIENT = (
         full_range_gradient if full_range_gradient is not None
         else (getattr(cfg, "full_range_gradient", False) if cfg is not None else False)
@@ -2264,6 +2266,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 depths0=DEPTHS0,
                 cond_ranges=COND_RANGES,
                 homogeneous=HOMOGENEOUS,
+                homogeneous_theta=HOMOGENEOUS_THETA,
                 full_range_gradient=FULL_RANGE_GRADIENT,
                 xy_z_blend=XY_Z_BLEND,
                 invert_z_gradient=INVERT_Z_GRADIENT,

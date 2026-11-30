@@ -140,6 +140,7 @@ def generate_time_lapse_dataset(
     depths0: list | None = None,
     cond_ranges: list | None = None,
     homogeneous: bool = False,
+    homogeneous_theta: float | None = None,
     infiltration: bool = False,
     front_z0: float = 0.2,
     front_speed: float = 0.5,
@@ -183,6 +184,9 @@ def generate_time_lapse_dataset(
         progressively over the time-lapse sequence. front_width controls how
         sharp the wetting front is (smaller = sharper step). Takes precedence
         over `homogeneous` if both are set.
+    homogeneous_theta : float or None, default None
+        Only used when `homogeneous=True`. Uniform theta at the first epoch (the temporal trend of +0.03 per
+        epoch is added). None keeps the legacy 0.05 (very dry: ECa ~ 0.15-1.6 mS/m with the default WS truth).
     full_range_gradient : bool, default False
         When True (and `infiltration`/`homogeneous` are both False), the
         static XZ (depth) and XY (plan-view) gradients each span the FULL
@@ -477,9 +481,10 @@ def generate_time_lapse_dataset(
             # In homogeneous mode, pre-compute one theta value for the entire timestep
             # (all points and all layers get this same value)
             if homogeneous:
-                theta_min = 0.05
+                # homogeneous_theta = theta at t0 of the uniform soil (None = legacy 0.05, a very dry soil)
+                theta_min = 0.05 if homogeneous_theta is None else float(homogeneous_theta)
                 base_theta_homogeneous = theta_min + t_trend
-                base_theta_homogeneous = np.clip(base_theta_homogeneous, 0.05, 0.45)
+                base_theta_homogeneous = np.clip(base_theta_homogeneous, min(0.05, theta_min), 0.45)
             
             for p_idx in range(num_measured_points):
                 current_ec_profile = []
