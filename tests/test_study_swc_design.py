@@ -79,6 +79,40 @@ def test_name_roundtrip():
     assert st.parse_name("1d_surface_free1") is None
 
 
+# ---------------------------------------------------------------- homowet (uniform, wet) SMC truth
+def test_homowet_is_opt_in_and_loads(parent, tmp_path):
+    assert "homowet" not in st.LEVELS["smc"] and "homowet" in st.SMC_CHOICES      # presets keep homo / hetero
+    assert all(d.smc != "homowet" for p in ("smoke", "oat", "main", "full") for d in st.build_designs(p, LEVELS))
+    d = st.Design("homowet", "homo", "noreg", "spread", 5, 4)
+    assert st.parse_name(d.name) == d and "smchomowet" in d.name
+    cfg = st.build_study_config(parent, [d])
+    path = tmp_path / "wet.json"
+    path.write_text(json.dumps(cfg))
+    sc = sl.load_scenario(d.name, config_path=str(path))
+    assert sc.homogeneous is True and sc.homogeneous_theta == st.HOMOWET_THETA
+    # the legacy homogeneous level keeps its dry start (theta = None -> generator default 0.05)
+    d0 = st.Design("homo", "homo", "noreg", "spread", 5, 4)
+    path0 = tmp_path / "dry.json"
+    path0.write_text(json.dumps(st.build_study_config(parent, [d0])))
+    assert sl.load_scenario(d0.name, config_path=str(path0)).homogeneous_theta is None
+
+
+def test_homowet_level_is_the_mean_of_the_hetero_truth():
+    # hetero: theta = 0.05 + 0.18 * x_frac + 0.12 * z_frac (+ trend); mean of the two fractions = 0.5
+    assert st.HOMOWET_THETA == pytest.approx(0.05 + 0.18 * 0.5 + 0.12 * 0.5)
+
+
+@pytest.mark.parametrize("bad", [0.0, 0.9, "wet", True])
+def test_homogeneous_theta_is_validated(parent, tmp_path, bad):
+    d = st.Design("homowet", "homo", "noreg", "spread", 5, 4)
+    cfg = st.build_study_config(parent, [d])
+    cfg[d.name]["homogeneous_theta"] = bad
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="homogeneous_theta"):
+        sl.load_scenario(d.name, config_path=str(path))
+
+
 # ---------------------------------------------------------------- scenarios
 def test_scenarios_load_and_fields(parent, tmp_path):
     designs = st.build_designs("main", LEVELS)
@@ -173,8 +207,20 @@ def test_expand_degenerate(tmp_path):
     df = _fake_summary(tmp_path)
     ex = st.expand_degenerate(df)
     for dist in st.LEVELS["dist"]:
-        assert (ex[(ex["dist"] == dist) & (ex["n"] == 1)].shape[0]
-                == df[(df["n"] == 1)].shape[0])
+        assert (ex[(ex["dist"] == dist) & (ex["n"] == 1) & (ex["k"] > 0)].shape[0]
+                == df[(df["n"] == 1) & (df["k"] > 0)].shape[0])
+
+
+def test_expand_degenerate_broadcasts_k0(tmp_path):
+    """K = 0 is run once per (smc, ws, reg) but must appear at every n and distribution (heat map, bar plots)."""
+    (tmp_path / "residuals").mkdir()
+    df = _fake_summary(tmp_path)
+    ex = st.expand_degenerate(df)
+    k0 = ex[ex["k"] == 0]
+    combos = k0[["smc", "ws", "reg"]].drop_duplicates().shape[0]
+    assert combos > 0
+    assert k0.shape[0] == combos * ex["n"].nunique() * ex["dist"].nunique()
+    assert not k0.duplicated(subset=["smc", "ws", "reg", "n", "dist"]).any()
 
 
 def test_plots_and_report(tmp_path):

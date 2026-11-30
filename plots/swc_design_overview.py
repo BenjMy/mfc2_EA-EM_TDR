@@ -42,6 +42,14 @@ from plots.ws_distribution import PARAMS, load_ws_truth, load_ws_truth_params  #
 
 FIG_NAME = "fig_design_and_truth.png"
 DISTS = ("spread", "clustered", "random")
+# WS truth cases drawn (one row each). heterox = lateral only, heteroz = depth only; the legacy "hetero" mixes
+# both (m, sigma_s along x AND a, sigma_w with depth) and is only drawn when no single-direction run exists.
+WS_CASES = ("homo", "heterox", "heteroz")
+WS_LEGACY = ("homo", "hetero")
+SMC_CASES = ("homo", "homowet", "hetero")       # homowet (uniform, as wet as the mean of hetero) is opt-in
+_SMC_TITLE = {"homo": "homogeneous (dry)", "homowet": "homogeneous (wet)", "hetero": "heterogeneous (x + z gradient)"}
+_WS_TITLE = {"homo": "homogeneous", "heterox": "hetero-x (lateral)", "heteroz": "hetero-z (depth)",
+             "hetero": "hetero (legacy: x + z mixed)"}
 _PLABEL = {"a": "a [-]", "m": "m [-]", "sigma_w": "σw [mS/m]", "sigma_s": "σs [mS/m]"}
 
 
@@ -162,16 +170,22 @@ def plot_design_and_truth(rows: Iterable[dict], out_dir: str, survey, position_f
     """
     rows = list(rows)
     survey = np.asarray(survey, dtype=float)
-    smc_runs = {v: pick_run_dir(rows, "smc", v, ref) for v in ("homo", "hetero")}
-    ws_runs = {v: pick_run_dir(rows, "ws", v, ref) for v in ("homo", "hetero")}
+    smc_all = {v: pick_run_dir(rows, "smc", v, ref) for v in SMC_CASES}
+    smc_runs = {v: d for v, d in smc_all.items() if d is not None or v != "homowet"}   # homowet only when it was run
+    ws_runs = {v: pick_run_dir(rows, "ws", v, ref) for v in (*WS_CASES, "hetero")}
+    ws_cases = [v for v in WS_CASES if ws_runs[v] is not None]
+    if not any(v != "homo" for v in ws_cases):          # no single-direction run: fall back to the legacy mixed case
+        ws_cases = [v for v in WS_LEGACY if ws_runs[v] is not None] or list(WS_LEGACY)
+    ws_runs = {v: ws_runs.get(v) for v in ws_cases}
     smc_data = {v: _load_run(d, realization) for v, d in smc_runs.items()}
     ws_data = {v: _load_run(d, realization) for v, d in ws_runs.items()}
     depths = next((d[2] for d in [*smc_data.values(), *ws_data.values()] if d is not None and d[2] is not None), None)
     n_eff = int(min(n_ref, len(survey)))
     ref_xs = position_fn(dist_ref, n_eff, survey)
 
-    fig = plt.figure(figsize=(13, 12))
-    gs = fig.add_gridspec(4, 12, hspace=0.55, wspace=2.6)
+    n_ws = len(ws_cases)
+    fig = plt.figure(figsize=(13, 6.0 + 2.0 * n_ws))
+    gs = fig.add_gridspec(2 + n_ws, 12, hspace=0.55, wspace=2.6)
 
     # ---- row 1: probe layouts ------------------------------------------------------------
     z = np.asarray(depths, dtype=float) if depths is not None else np.array([0.0])
@@ -199,10 +213,11 @@ def plot_design_and_truth(rows: Iterable[dict], out_dir: str, survey, position_f
     if vmax - vmin < 1e-9:
         vmin, vmax = vmin - 0.01, vmax + 0.01
     im = None
-    for i, v in enumerate(("homo", "hetero")):
-        ax = fig.add_subplot(gs[1, 6 * i:6 * i + 6])
+    span = 12 // len(smc_runs)
+    for i, v in enumerate(smc_runs):
+        ax = fig.add_subplot(gs[1, span * i:span * i + span])
         d = smc_data[v]
-        ax.set_title(f"truth SMC at t0, {v}", fontsize=9, fontweight="bold")
+        ax.set_title(f"truth SMC at t0, {_SMC_TITLE.get(v, v)}", fontsize=9, fontweight="bold")
         if d is None:
             _empty(ax)
             continue
@@ -213,25 +228,25 @@ def plot_design_and_truth(rows: Iterable[dict], out_dir: str, survey, position_f
         ax.set_ylabel("depth [m]", fontsize=8)
         ax.tick_params(labelsize=7)
     if im is not None:
-        fig.colorbar(im, ax=[a for a in fig.axes[-2:]], label="θ [m³/m³]", shrink=0.85, pad=0.02)
+        fig.colorbar(im, ax=[a for a in fig.axes[-len(smc_runs):]], label="θ [m³/m³]", shrink=0.85, pad=0.02)
 
     # ---- rows 3-4: truth WS --------------------------------------------------------------
     loaded = {}
-    for v in ("homo", "hetero"):
+    for v in ws_cases:
         d = ws_data[v]
         try:
             loaded[v] = None if d is None else _load_ws(ws_runs[v], realization, len(d[1]))
         except (IndexError, ValueError):
             loaded[v] = None
-    for r, v in enumerate(("homo", "hetero")):
+    for r, v in enumerate(ws_cases):
         for c, p in enumerate(PARAMS):
             ax = fig.add_subplot(gs[2 + r, 3 * c:3 * c + 3])
             t, d = loaded[v], ws_data[v]
-            ax.set_title(f"{p}  (WS {v})", fontsize=8, fontweight="bold")
+            ax.set_title(f"{p}  (WS {_WS_TITLE.get(v, v)})", fontsize=8, fontweight="bold")
             if t is None or d is None:
                 _empty(ax)
                 continue
-            pool = [loaded[k][:, :, c] for k in ("homo", "hetero") if loaded[k] is not None]
+            pool = [loaded[k][:, :, c] for k in ws_cases if loaded[k] is not None]
             lo, hi = min(a.min() for a in pool), max(a.max() for a in pool)
             if hi - lo < 1e-9:
                 lo, hi = lo - 0.05 * abs(lo) - 1e-6, hi + 0.05 * abs(hi) + 1e-6

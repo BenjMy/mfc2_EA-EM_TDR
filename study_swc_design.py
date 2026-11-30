@@ -18,7 +18,9 @@ Synthetic 1-D transect (10 survey points, 2 m spacing).  Factors:
 
 Meaning of the factors
 ----------------------
-* smc  homo   : ``homogeneous = true``  (theta spatially uniform; temporal trend kept)
+* smc  homo   : ``homogeneous = true``  (theta spatially uniform; temporal trend kept; theta = 0.05 at t0: very dry)
+        homowet: ``homogeneous = true``, ``homogeneous_theta = 0.20`` (uniform at the mean of the hetero truth;
+                opt-in: ``--smc homo homowet hetero``). Separates "homogeneous" from "dry".
         hetero: the scenario's default spatial gradient (``--smc-full-range`` makes it
                 a full-range gradient)
 * ws   homo   : ``ws_xy_variation = false``  (true a, m, sigma_w, sigma_s = 0.5, 3, 500, 100
@@ -183,7 +185,13 @@ GAMMA_VALUE = 5.0        # temporal smoothing used when reg in (gamma, both)
 P0_BIAS = 0.2            # relative offset of the calibration start of free m, sigma_w, sigma_s
 RANDOM_SEED = 7
 
-SMC_FIELDS = {"homo": {"homogeneous": True}, "hetero": {"homogeneous": False}}
+# homowet: homogeneous at the MEAN of the hetero truth at t0 (0.05 + 0.18 * 0.5 + 0.12 * 0.5 = 0.20; the trend adds
+# 0.03 per epoch to both). "homo" is very dry (0.05 -> 0.11): EC ~ 0.15-1.6 mS/m, where the EC -> theta inversion
+# is poorly conditioned, so homo vs hetero also changes the moisture level. homowet separates the two effects.
+HOMOWET_THETA = 0.20
+SMC_FIELDS = {"homo": {"homogeneous": True}, "hetero": {"homogeneous": False},
+              "homowet": {"homogeneous": True, "homogeneous_theta": HOMOWET_THETA}}
+SMC_CHOICES = tuple(SMC_FIELDS)     # accepted by --smc (homowet is opt-in; the presets keep homo / hetero)
 # Truth ranges shared by the two single-direction cases below (= the generator's defaults).
 _M_RANGE, _SIGMA_S_RANGE = (2.0, 4.0), (50.0, 200.0)
 N_LAYERS = 4             # horizons of the base scenario (1d_full_depth_ref)
@@ -638,8 +646,9 @@ def write_summary(rows: list[dict], path: str) -> None:
 # --------------------------------------------------------------------------
 _DIST_COLORS = {"spread": "#1b9e77", "clustered": "#d95f02", "random": "#7570b3"}
 _REG_COLORS = {"noreg": "#555555", "beta": "#e6ab02", "gamma": "#66a61e", "both": "#e7298a"}
-_TRUTH_ORDER = [(smc, ws) for smc in LEVELS["smc"] for ws in ("homo", "heterox", "heteroz", "hetero")]
-_TRUTH_ORDER_SOIL = [(smc, ws) for smc in LEVELS["smc"] for ws in ("soilhomo", "soilheterox", "soilheteroz")]
+_SMC_ORDER = ("homo", "homowet", "hetero")
+_TRUTH_ORDER = [(smc, ws) for smc in _SMC_ORDER for ws in ("homo", "heterox", "heteroz", "hetero")]
+_TRUTH_ORDER_SOIL = [(smc, ws) for smc in _SMC_ORDER for ws in ("soilhomo", "soilheterox", "soilheteroz")]
 
 
 def load_summary(path: str):
@@ -684,7 +693,38 @@ def expand_degenerate(df, n_survey: int = SURVEY_N):
                     r["dist"] = dist
                     extra.append(r)
                     keys.add((r["smc"], r["ws"], r["reg"], r["k"]))
+    extra += _broadcast_k0(df, extra)
     return pd.concat([df, pd.DataFrame(extra)], ignore_index=True) if extra else df
+
+
+def _broadcast_k0(df, already=()):
+    """K = 0 rows copied to every (n, distribution) of the study.
+
+    K = 0 pins every WS parameter, so nothing is calibrated and the result cannot depend on the number or the
+    distribution of the probes: the plan runs it ONCE per (smc, ws, reg, ...) (``build_designs``). The figures
+    that compare n / distribution need the K = 0 floor at every n / distribution, otherwise its column / bars
+    are empty (heat map, distribution effect, truth effect). The copies are labelled with the (n, dist) they stand
+    for; their ``scenario`` / ``run_dir`` stay those of the one real run.
+    """
+    if "k" not in df or not (df["k"] == 0).any():
+        return []
+    ns = sorted(df.loc[df["k"] > 0, "n"].unique()) or sorted(df["n"].unique())
+    dists = list(df["dist"].unique())
+    keys = [c for c in ("smc", "ws", "reg", "pin", "err", "em") if c in df]
+    have = {tuple(r[c] for c in (*keys, "n", "dist")) for _, r in df[df["k"] == 0].iterrows()}
+    have |= {tuple(r[c] for c in (*keys, "n", "dist")) for r in already if r["k"] == 0}
+    out = []
+    for _, r in df[df["k"] == 0].drop_duplicates(subset=keys).iterrows():
+        for n in ns:
+            for dist in dists:
+                if tuple([*(r[c] for c in keys), n, dist]) in have:
+                    continue
+                c = r.copy()
+                c["n"], c["dist"] = n, dist
+                if "n_probes" in c:
+                    c["n_probes"] = n
+                out.append(c)
+    return out
 
 
 def _ok(df):
@@ -818,7 +858,8 @@ def plot_heatmap_variants(df, out_dir, reg_ref="noreg", dist_ref="spread"):
         for reg in LEVELS["reg"]:
             if (dist, reg) == (dist_ref, reg_ref) or reg not in set(d["reg"]):
                 continue
-            if d[(d["dist"] == dist) & (d["reg"] == reg)]["n"].nunique() < 2:
+            # K = 0 is broadcast over n (expand_degenerate): count the n levels that were really run, K >= 1 only
+            if d[(d["dist"] == dist) & (d["reg"] == reg) & (d["k"] > 0)]["n"].nunique() < 2:
                 continue
             paths.append(plot_heatmap_n_k(df, out_dir, reg, dist, f"fig_heatmap_n_vs_k_{dist}_{reg}.png", vlim))
     return [p for p in paths if p]
@@ -884,7 +925,7 @@ def plot_truth_effect(df, out_dir, reg_ref="noreg", dist_ref="spread", n_ref=Non
     dist_ref = dist_ref if dist_ref in set(d["dist"]) else d["dist"].iloc[0]
     d = d[(d["n"] == n_ref) & (d["dist"] == dist_ref)]
     fig, ax = plt.subplots(figsize=(5.2, 3.6))
-    for (smc, ws), mk in zip(_truths(d), "osD^"):
+    for (smc, ws), mk in zip(_truths(d), itertools.cycle("osD^v<>p*h")):   # one marker per truth (>= 6 with heterox / heteroz)
         g = d[(d["smc"] == smc) & (d["ws"] == ws)].sort_values("k")
         ax.plot(g["k"], g["rmse_truth"], f"{mk}-", label=_truth_label(smc, ws))
     ax.set_xlabel("K free WS"); ax.set_ylabel("RMSE θ [m³/m³]"); ax.grid(alpha=0.3); ax.legend(fontsize=7)
@@ -1085,7 +1126,9 @@ def main(argv: list[str] | None = None) -> int:
                          "every requested truth gets its floor run; known when --pin is given)")
     ap.add_argument("--n-swc", nargs="+", type=int, help=f"numbers of SWC positions (default {LEVELS['n']})")
     ap.add_argument("--dist", nargs="+", choices=LEVELS["dist"], help="probe distributions")
-    ap.add_argument("--smc", nargs="+", choices=LEVELS["smc"], help="truth soil moisture")
+    ap.add_argument("--smc", nargs="+", choices=SMC_CHOICES,
+                    help="truth soil moisture: homo (uniform, very dry 0.05), homowet (uniform 0.20 = mean of hetero), "
+                         "hetero (gradient)")
     ap.add_argument("--ws", nargs="+", choices=WS_CHOICES,
                     help="truth Waxman-Smits parameters: homo | hetero (legacy: m, sigma_s along x + a, sigma_w with depth) "
                          "| heterox (m, sigma_s along x only) | heteroz (m, sigma_s with depth only) "
