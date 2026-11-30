@@ -38,8 +38,9 @@ def run_step6d_solution_plots(reporter, *, data_source, theta_true_realization,
 
     theta_true_for_plot   = None
     ec_bulk_true_for_plot = None
-    if data_source == "synthetic":
+    if theta_true_realization is not None:           # synthetic run, or synthetic mirror (ground_truth_dir)
         theta_true_for_plot = theta_true_realization
+    if data_source == "synthetic":
         _ec_true_path = _resolve_npy_path("synthetic_time_lapse_ec.npy", output_model_dir, output_dir)
         if os.path.exists(_ec_true_path):
             ec_bulk_true_for_plot = np.load(_ec_true_path)[realization_index]
@@ -277,7 +278,7 @@ def run_step6_water_content(reporter, *, mode, data_source, selected_output, x_t
     _lim_kwargs = {}
     if theta_limits == "percentile":
         _arrays = [pwc._extract_theta_calc(selected_output)]
-        if data_source == "synthetic" and theta_true_realization is not None:
+        if theta_true_realization is not None:
             _arrays.append(np.asarray(theta_true_realization, dtype=float) * 100.0)
         _vmin, _vmax = pwc._theta_color_limits(_arrays, "percentile")
         _lim_kwargs = dict(theta_vmin=_vmin, theta_vmax=_vmax)
@@ -315,10 +316,11 @@ def run_step6_water_content(reporter, *, mode, data_source, selected_output, x_t
     )
 
     # Ground-truth counterpart of the plot above (water_content_xz_<scenario>_truth.png
-    # / water_content_xy_<scenario>_truth.png) -- only available in synthetic mode,
-    # where theta_true_realization is the known ground truth used to generate the
-    # synthetic surveys. No truth exists for real field data, so this is skipped there.
-    if data_source == "synthetic" and theta_true_realization is not None:
+    # / water_content_xy_<scenario>_truth.png) -- available whenever theta_true_realization is
+    # set: synthetic mode (the truth used to generate the surveys) AND the synthetic MIRROR
+    # (real-data branch + scenario.ground_truth_dir, rebuilt by mirror_truth.build_theta_truth).
+    # Real field data has no truth, so theta_true_realization is None and this is skipped.
+    if theta_true_realization is not None:
         try:
             pwc.plot_truth_from_pipeline(
                 theta_true=theta_true_realization,
@@ -395,50 +397,51 @@ def run_step6_water_content(reporter, *, mode, data_source, selected_output, x_t
         # Two flavours: depth-resolved EC_bulk (XZ heatmap, same style as
         # water_content_xz_*.png) and per-coil apparent conductivity (ECa),
         # which isn't depth-resolved so gets its own per-coil panel style.
-        try:
-            _ec_true_path = _resolve_npy_path("synthetic_time_lapse_ec.npy", output_model_dir, output_dir)
-            _eca_true_path = _resolve_npy_path("synthetic_time_lapse_eca.npy", output_model_dir, output_dir)
+        if data_source == "synthetic":      # needs synthetic_time_lapse_ec / _eca.npy (not written for the mirror)
+            try:
+                _ec_true_path = _resolve_npy_path("synthetic_time_lapse_ec.npy", output_model_dir, output_dir)
+                _eca_true_path = _resolve_npy_path("synthetic_time_lapse_eca.npy", output_model_dir, output_dir)
 
-            if os.path.exists(_ec_true_path):
-                _ec_bulk_true = np.load(_ec_true_path)[realization_index]
-                ini_ec_path = pwc.plot_initial_model_vs_true_ec(
-                    cond_ranges=cond_ranges,
-                    depths0=depths0,
-                    x_coords=x_transect,
-                    ec_bulk_true=_ec_bulk_true,
-                    output_dir=output_dir,
-                    scenario_name=scenario_name,
-                    probe_x=probe_x_coords,
-                    probe_depths=probe_depths,
-                )
-                reporter.log(f"[STEP 6] Initial model vs. true EC_bulk -> {ini_ec_path}")
-            else:
-                reporter.log(
-                    "[STEP 6][WARN] 'synthetic_time_lapse_ec.npy' not found; "
-                    "skipping initial-model-vs-true-EC_bulk plot."
-                )
+                if os.path.exists(_ec_true_path):
+                    _ec_bulk_true = np.load(_ec_true_path)[realization_index]
+                    ini_ec_path = pwc.plot_initial_model_vs_true_ec(
+                        cond_ranges=cond_ranges,
+                        depths0=depths0,
+                        x_coords=x_transect,
+                        ec_bulk_true=_ec_bulk_true,
+                        output_dir=output_dir,
+                        scenario_name=scenario_name,
+                        probe_x=probe_x_coords,
+                        probe_depths=probe_depths,
+                    )
+                    reporter.log(f"[STEP 6] Initial model vs. true EC_bulk -> {ini_ec_path}")
+                else:
+                    reporter.log(
+                        "[STEP 6][WARN] 'synthetic_time_lapse_ec.npy' not found; "
+                        "skipping initial-model-vs-true-EC_bulk plot."
+                    )
 
-            if os.path.exists(_eca_true_path):
-                _eca_true = np.load(_eca_true_path)[realization_index]
-                ini_eca_path = pwc.plot_initial_eca_vs_true_eca(
-                    cond_ranges=cond_ranges,
-                    depths0=depths0,
-                    x_coords=x_transect,
-                    eca_true=_eca_true,
-                    coils=coils_list,
-                    output_dir=output_dir,
-                    scenario_name=scenario_name,
-                    forward_model=forward_model,
-                )
-                if ini_eca_path is not None:
-                    reporter.log(f"[STEP 6] Initial model vs. true ECa -> {ini_eca_path}")
-            else:
-                reporter.log(
-                    "[STEP 6][WARN] 'synthetic_time_lapse_eca.npy' not found; "
-                    "skipping initial-model-vs-true-ECa plot."
-                )
-        except Exception as e:
-            reporter.log(f"[STEP 6][WARN] Initial-model-vs-truth diagnostics failed: {e}")
+                if os.path.exists(_eca_true_path):
+                    _eca_true = np.load(_eca_true_path)[realization_index]
+                    ini_eca_path = pwc.plot_initial_eca_vs_true_eca(
+                        cond_ranges=cond_ranges,
+                        depths0=depths0,
+                        x_coords=x_transect,
+                        eca_true=_eca_true,
+                        coils=coils_list,
+                        output_dir=output_dir,
+                        scenario_name=scenario_name,
+                        forward_model=forward_model,
+                    )
+                    if ini_eca_path is not None:
+                        reporter.log(f"[STEP 6] Initial model vs. true ECa -> {ini_eca_path}")
+                else:
+                    reporter.log(
+                        "[STEP 6][WARN] 'synthetic_time_lapse_eca.npy' not found; "
+                        "skipping initial-model-vs-true-ECa plot."
+                    )
+            except Exception as e:
+                reporter.log(f"[STEP 6][WARN] Initial-model-vs-truth diagnostics failed: {e}")
 
 
 def run_step6f_swc_uncertainty(reporter, *, models_clean, ranking, member_fits,

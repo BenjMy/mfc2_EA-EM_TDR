@@ -109,6 +109,8 @@ Step 1 (the EM inversion) is the long part. Two switches speed it up, and one li
 | `rope` | ROPE (random sampler, optional, the old behaviour) | the scenario's own | none |
 | `base` | untouched: whatever the scenario file says (L-BFGS-B now) | untouched | none (no name / cache suffix) |
 
+**Default beta sweep.** Every run sweeps the lateral-smoothing weight `beta = 0, 0.1, 0.5` (`em_options.DEFAULT_BETA_SWEEP`) unless `--beta` is given (it wins) or the scenario sets `param_grid.beta` (use `"beta": [0.0]` to switch it off). `--quick` keeps `beta = 0`. Cost: 3x the Step-1 tasks, and with `beta != 0` the points of a task cannot be split over cores. Caveats: with `beta > 0` points are no longer independent, so a probe-only `--stage calibrate` and any `em_subsample` thinning change the smoothing neighbourhoods; ensemble caches written before this change are not reused (the `param_grid` is in the fingerprint); `study_swc_design.py` pins `beta = [0.0]` in its `noreg` / `gamma` arms so those stay unsmoothed.
+
 **Cores, `--em-njobs {auto,N}`.** Splits the points of ONE Step-1 task across cores. `auto` (default) does it only when there are fewer tasks than cores (typically `--stage map`: K members x epochs); it is 1 for ROPE (seeded, reproducible) and with `beta != 0`, and it does not change a deterministic result. The launcher `run_one_scenario.sh` forwards it (and `--no-eta-benchmark`) to `run_pipeline.py`; scripts that call the launcher (`hyp*`, `run_all_hypotheses.py`, `run_real_study.py`, `study_swc_design.py`) pass it after a bare `--`.
 
 | You run | Solver | Cores |

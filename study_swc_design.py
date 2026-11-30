@@ -421,8 +421,9 @@ def reg_fields(reg: str, beta: float = BETA_VALUE, gamma: float = GAMMA_VALUE) -
     if reg not in LEVELS["reg"]:
         raise ValueError(f"unknown regularisation {reg!r}; choose from {LEVELS['reg']}")
     out = {"gamma": float(gamma) if reg in ("gamma", "both") else 0.0}
-    if reg in ("beta", "both"):
-        out["param_grid"] = {"beta": [float(beta)]}      # merged into the parent's param_grid
+    # merged into the parent's param_grid; noreg / gamma pin beta = 0 explicitly, otherwise the pipeline's
+    # default beta sweep (em_options.DEFAULT_BETA_SWEEP) would turn the "no lateral smoothing" arms into sweeps
+    out["param_grid"] = {"beta": [float(beta)] if reg in ("beta", "both") else [0.0]}
     return out
 
 

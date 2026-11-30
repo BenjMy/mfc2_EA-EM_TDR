@@ -241,14 +241,21 @@ Added 2026-11-30. Open items, not done.
   beta = 0 run does not show the disagreement (K = 1 in both steps, RMSE 0.03035 vs 0.03080).
   Needed before the `--rmse-tol` work (section 7), which must use one curve for both steps.
 
-- [ ] **Truth maps and truth RMSE / MAE for `--data synthetic`.**
-  Wanted: with `--data synthetic` (the mirror) the run plots the truth soil-moisture maps and the
-  calculated-vs-truth RMSE and MAE maps. Current state (from reading the code, not run):
-  - The truth maps `truth_xy.png`, `truth_xz.png`, `truth_ws_params.png` in `<run>/truth/` are drawn in Step 0 from
-    `ground_truth_dir` (the calibrate report lists them). Not confirmed that the `--stage map` run draws them too.
-  - The truth figures (`water_content_xy_<scenario>_truth.png`) and the MAE / RMSE maps vs truth
-    (`plot_error_metrics_from_pipeline`, `steps/step6_plots.py`, gate around l.321) only run when
-    `data_source == "synthetic"`. The mirror has `data_source == "real"`, so they are skipped.
-  - To do: for the mirror, build `theta_true_realization` from `ground_truth/em_epoch*_theta.npy` and `*_xy.npy`
-    (same grid in every epoch with `--layout grid`) and run the same Step 6 truth / error plots; confirm the `map`
-    stage runs them; log the pooled MAE / RMSE in the report's Metrics Summary so `compare_scenarios.py` picks them up.
+- [x] **Truth maps and truth RMSE / MAE for the synthetic mirror** (implemented 2026-11-30; unit-tested, **not run end to end**:
+  no `emagpy` and no field data in the sandbox, so a `--stage map` run on the mirror still has to confirm the figures).
+  - Step 0 truth maps (`<run>/truth/truth_xy.png`, `truth_xz.png`, `truth_ws_params.png`) come from `ground_truth_dir` in the
+    real-data branch of Step 0, so they are drawn in **both** `--stage calibrate` and `--stage map` (read from the code).
+  - New `mirror_truth.py::build_theta_truth`: theta truth `(n_time, n_pos, n_layers)` on the pipeline reference grid
+    (`x_transect`, `y_transect`), from the generator's own `theta_truth_deterministic` (exact at every point, no matching
+    tolerance, no NaN). Epoch = leading integer of each EM file name, so `--quick-epochs` and dropped epochs stay aligned.
+    If the pipeline layering differs from the truth layering the truth is averaged over the pipeline layers.
+    Test: it reproduces the committed `mfc2_synthetic/ground_truth/em_epoch*_theta.npy` to 1e-12.
+  - `run_pipeline.py` builds it right after the reference grid is known (when `data_source == "real"` and the scenario has
+    `ground_truth_dir`) and passes it as `theta_true_realization`; a failure only logs a warning.
+  - `steps/step6_plots.py`: the gates now test `theta_true_realization is not None` instead of `data_source == "synthetic"`
+    (truth figures, MAE / RMSE maps, shared colour limits, Step 6d theta overlay; Step 6f also gets the truth for its coverage
+    line). The pooled `Water Content MAE / RMSE vs Truth (XZ / XY)` metrics go to the report as before, so
+    `compare_scenarios.py` picks them up. The initial-model-vs-truth EC / ECa diagnostics stay synthetic-only (they need
+    `synthetic_time_lapse_*.npy`, which the mirror does not write).
+  - Limit: `--stage calibrate` stops before Step 6, so MAE / RMSE maps exist only for `map` (or a full) run; with `calibrate`
+    the grid is the probe points only.

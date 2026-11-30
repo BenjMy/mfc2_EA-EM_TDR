@@ -433,3 +433,26 @@ def test_common_args_em_choices_none_all_or_no_option():
         ap = argparse.ArgumentParser()
         hc.add_common_args(ap, default_out_dir="x", em_choices=choices)
         assert hasattr(ap.parse_args([]), "em_method") is has_opt
+
+
+# ---------------------------- default beta sweep ----------------------------
+def test_default_beta_sweep_applied_when_nobody_chose():
+    grid = {"alpha": [0.03], "method": ["L-BFGS-B"]}
+    out, src = eo.apply_default_beta(grid, None)
+    assert out["beta"] == [0.0, 0.1, 0.5] and src == "default sweep"
+    assert "beta" not in grid                      # input not mutated
+    out["beta"].append(9.0)
+    assert eo.DEFAULT_BETA_SWEEP == [0.0, 0.1, 0.5]   # the module default is not aliased
+
+
+def test_default_beta_precedence_cli_then_scenario_then_default():
+    sc = {"alpha": [0.03], "beta": [0.0]}
+    out, src = eo.apply_default_beta(sc, None)
+    assert out["beta"] == [0.0] and src == "scenario"             # scenario "beta": [0.0] switches it off
+    out, src = eo.apply_default_beta({"alpha": [0.03]}, [0.2])
+    assert "beta" not in out and src == "cli"                     # CLI is applied by the caller, untouched here
+
+
+def test_default_beta_quick_keeps_single_zero():
+    out, src = eo.apply_default_beta({"alpha": [0.03]}, None, quick=True)
+    assert "beta" not in out and src.startswith("quick")

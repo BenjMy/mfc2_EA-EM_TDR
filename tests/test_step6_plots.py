@@ -75,9 +75,17 @@ def test_synthetic_without_ec_file_warns_and_skips_overlay(tmp_path, calls):
 
 
 def test_real_data_has_no_truth_and_default_scenario_name(tmp_path, calls):
-    _run(tmp_path, "real", FakeReporter(), cfg=None)
+    _run(tmp_path, "real", FakeReporter(), cfg=None, theta_true_realization=None)
     assert calls["swc"]["theta_true"] is None and calls["ec"]["ec_bulk_true"] is None
     assert calls["swc"]["scenario_name"] == "default"
+
+
+def test_mirror_truth_is_overlaid_in_6d_but_has_no_ec_truth(tmp_path, calls):
+    """data_source 'real' + a theta truth (synthetic mirror): theta overlay yes, EC_bulk truth no (no .npy)."""
+    rep = FakeReporter()
+    _run(tmp_path, "real", rep)                       # theta_true_realization="THETA"
+    assert calls["swc"]["theta_true"] == "THETA" and calls["ec"]["ec_bulk_true"] is None
+    assert not any("[STEP 6d][WARN]" in line for line in rep.lines)
 
 
 def test_step6e_forwards_arguments_and_records_one_metric_per_time(monkeypatch, tmp_path):
@@ -183,12 +191,21 @@ def _stub_pwc(monkeypatch, fail=None):
 def test_step6_real_only_main_plot_and_opens_step_without_closing(monkeypatch, tmp_path):
     seen = _stub_pwc(monkeypatch)
     rep = FakeReporter()
-    step6_plots.run_step6_water_content(rep, **_kw(tmp_path, "real"))
+    step6_plots.run_step6_water_content(rep, **_kw(tmp_path, "real", theta_true_realization=None))
     assert list(seen) == ["main"] and rep.started == ["Step 6"] and rep.ended == []
     m = seen["main"]
     assert m["scenario_name"] == "sc" and m["probe_utm_x"] == "pux" and m["probe_ids"] == "pl"
     assert m["probe_x_coords"] == "px" and m["window_m"] == 3.0 and m["survey_labels"] is None
     assert any("NO (1-D mode)" in l for l in rep.lines)
+
+
+def test_step6_real_with_mirror_truth_adds_truth_and_error_but_not_ec_diagnostics(monkeypatch, tmp_path):
+    """Synthetic MIRROR: data_source 'real' + a truth array (ground_truth_dir) -> truth maps + MAE/RMSE."""
+    seen = _stub_pwc(monkeypatch)
+    rep = FakeReporter()
+    step6_plots.run_step6_water_content(rep, **_kw(tmp_path, "real"))      # theta_true_realization="TRUE"
+    assert list(seen) == ["main", "truth", "err"]                          # no iniec / inieca (synthetic-only)
+    assert rep.metrics["Water Content RMSE vs Truth (XZ)"].startswith("2.500")
 
 
 def test_step6_synthetic_adds_truth_error_metrics_and_initial_model(monkeypatch, tmp_path):

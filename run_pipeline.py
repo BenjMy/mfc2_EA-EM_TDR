@@ -1829,6 +1829,11 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     if beta is not None:
         PARAM_GRID = dict(PARAM_GRID)
         PARAM_GRID["beta"] = list(beta)
+    else:
+        # No --beta: the scenario's own beta wins, else the default sweep (em_options.DEFAULT_BETA_SWEEP)
+        # so every run has a beta axis; --quick keeps beta = 0 (smoke test).
+        PARAM_GRID, _beta_src = em_options.apply_default_beta(PARAM_GRID, None, quick=quick)
+        print(f"[PIPELINE] beta (lateral smoothing): {PARAM_GRID.get('beta', [0.0])}  [{_beta_src}]")
     if gamma is not None:
         PARAM_GRID = dict(PARAM_GRID)
         PARAM_GRID["gamma"] = list(gamma)
@@ -3789,6 +3794,20 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                   f"(X {x_transect.min():.1f}\u2013{x_transect.max():.1f}, "
                   f"Y {y_transect.min():.1f}\u2013{y_transect.max():.1f}).")
 
+        # Synthetic MIRROR (real-data branch + scenario.ground_truth_dir): rebuild the known theta truth on the
+        # reference grid so Step 6 draws the truth maps and the calculated-vs-truth MAE / RMSE maps like a
+        # data_source == "synthetic" run. Display / scoring only -- Steps 1-5 never see it.
+        _gt_dir_mirror = getattr(cfg, "ground_truth_dir", None) if cfg is not None else None
+        if data_source == "real" and _gt_dir_mirror and theta_true_realization is None:
+            try:
+                from mirror_truth import build_theta_truth
+                theta_true_realization = build_theta_truth(
+                    _gt_dir_mirror, EM_FNAMES, x_transect, y_transect, DEPTHS0, log=reporter.log)
+            except Exception as _exc:  # noqa: BLE001 - a plot must never stop the run
+                theta_true_realization = None
+                reporter.log(f"[STEP 6][WARN] mirror theta truth not built ({_exc!r}); "
+                             "truth maps and truth RMSE / MAE are skipped.")
+
         # ------------------------------------------------------------------
         # SWC sensor count and depths — driven by scenario config, with
         # optional CLI-level overrides (num_swc_positions / swc_depths /
@@ -5123,7 +5142,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             fits_step4=fits_step4, selected_output=selected_output,
             layer_centers=synthetic_geometry["layer_centers"], output_dir=OUTPUT_DIR,
             output_model_dir=OUTPUT_MODEL_DIR,
-            theta_true=theta_true_realization if data_source == "synthetic" else None,
+            theta_true=theta_true_realization,
             scenario_name=cfg.name if cfg else "default")
 
         # -----------------------------------------------------------------------
@@ -5467,7 +5486,8 @@ if __name__ == "__main__":
         help="One or more beta values [lateral/spatial smoothing, emagpy "
              "inversion] to sweep, e.g. --beta 0.0 0.1 0.5. Overrides the "
              "'beta' entry in the scenario's param_grid when passed; falls "
-             "back to the scenario value (or [0.0]) otherwise.",
+             "back to the scenario value, then to the default sweep "
+             "0.0 0.1 0.5 (em_options.DEFAULT_BETA_SWEEP; --quick: 0.0).",
     )
     parser.add_argument(
         "--log-file", default=None, metavar="PATH",

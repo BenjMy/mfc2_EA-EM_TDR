@@ -172,6 +172,34 @@ def add_em_arg(ap: argparse.ArgumentParser, *, multiple: bool = False, default: 
         ap.add_argument("--em-method", choices=allowed, default=default, help=help_)
 
 
+DEFAULT_BETA_SWEEP = [0.0, 0.1, 0.5]
+"""Lateral-smoothing (beta) values every run sweeps unless the user or the scenario says otherwise.
+
+With L-BFGS-B (deterministic) the members of the ensemble otherwise differ only by alpha / forward model / start
+model; the beta sweep adds members that really differ (larger RMSE spread, different best member; see
+``noise_realisation_ensemble.md`` section 7.1).  Cost: x3 Step-1 tasks, and with ``beta != 0`` EMagPy cannot split
+the points of a task over cores (``resolve_em_njobs``)."""
+
+
+def apply_default_beta(param_grid: dict, cli_beta=None, quick: bool = False) -> tuple[dict, str]:
+    """Return ``(param_grid, source)`` with the default beta sweep applied when nobody chose a beta.
+
+    Precedence (same as before, the default is only the last resort): ``--beta`` (CLI) > the scenario's own
+    ``param_grid['beta']`` > ``DEFAULT_BETA_SWEEP``.  ``quick`` (smoke test, shrinks the ensemble) keeps the old
+    single ``beta = 0``.  ``source`` is ``"cli" | "scenario" | "quick (beta = 0)" | "default sweep"`` for the log.
+    The input dict is never mutated.
+    """
+    if cli_beta is not None:
+        return param_grid, "cli"
+    if "beta" in param_grid:
+        return param_grid, "scenario"
+    if quick:
+        return param_grid, "quick (beta = 0)"
+    out = dict(param_grid)
+    out["beta"] = list(DEFAULT_BETA_SWEEP)
+    return out, "default sweep"
+
+
 def resolve_em_njobs(setting, *, n_tasks: int, methods, betas, cpu_count: int | None = None) -> tuple[int, str]:
     """``njobs`` for EMagPy's ``invert`` in every Step-1 task, and why.
 

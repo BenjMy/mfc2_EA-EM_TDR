@@ -70,8 +70,9 @@ class ScenarioConfig:
         neighbouring-profile) smoothing weight -- the spatial counterpart
         to ``alpha`` (per-profile vertical smoothing) and ``gamma``
         (temporal, time-lapse-only smoothing, see the ``gamma`` field
-        below). Defaults to ``[0.0]`` (no lateral smoothing) when omitted,
-        matching EMagPy's own ``invert(beta=0.0, ...)`` default.
+        below). When omitted the pipeline sweeps ``em_options.DEFAULT_BETA_SWEEP``
+        (``[0.0, 0.1, 0.5]``; ``--quick`` keeps ``[0.0]``); give ``"beta": [0.0]`` to
+        switch the lateral smoothing off for a scenario, ``--beta`` overrides both.
     cond_ranges : list[list[float]]
         Per-layer conductivity starting bounds [mS/m], length = n_layers.
         Each inner list is [min, max] or [single_value].
