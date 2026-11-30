@@ -40,7 +40,8 @@ Design decisions (documented, not hidden)
 
 Outputs
 -------
-<outdir>/EMI_MFC2_synthetic/*.csv         raw EM survey files (semicolon-delimited)
+<outdir>/EMI_MFC2_synthetic/*.csv         raw EM survey files (semicolon-delimited); --layout grid: one
+                                          regular grid, identical in every epoch (default: random points)
 <outdir>/daily_MFC_synthetic/MTX##_*.xlsx one file per TDR station
 <outdir>/ground_truth/*.npy               truth arrays, NOT fed to the pipeline
 <outdir>/mfc2_real_synthetic_mirror.json  scenario_loader-compatible JSON scenario
@@ -282,8 +283,52 @@ def _sample_points(n: int, x0, x1, y0, y1, rng: np.random.Generator):
     return x, y
 
 
+LAYOUTS = ("random", "grid")
+DEGRADED_N_REAL = 1000      # epochs with fewer real points than this (epoch 3) are 'degraded' footprints
+
+
+def grid_footprint() -> tuple[float, float, float, float]:
+    """(x0, x1, y0, y1) common to every non-degraded real epoch (intersection of their bounding boxes)."""
+    full = [e for e in REAL_EM_EPOCHS if e[3] >= DEGRADED_N_REAL]
+    return (max(e[4] for e in full), min(e[5] for e in full),
+            max(e[6] for e in full), min(e[7] for e in full))
+
+
+def regular_grid(x0: float, x1: float, y0: float, y1: float, spacing: float):
+    """Regular grid of points, ``spacing`` apart in x and y, centred in the box (x, y flattened, row by row)."""
+    if spacing <= 0:
+        raise ValueError(f"grid spacing must be > 0, got {spacing!r}")
+    nx = max(2, int(np.floor((x1 - x0) / spacing)) + 1)
+    ny = max(2, int(np.floor((y1 - y0) / spacing)) + 1)
+    xs = x0 + ((x1 - x0) - (nx - 1) * spacing) / 2.0 + spacing * np.arange(nx)
+    ys = y0 + ((y1 - y0) - (ny - 1) * spacing) / 2.0 + spacing * np.arange(ny)
+    gx, gy = np.meshgrid(xs, ys)
+    return gx.ravel(), gy.ravel()
+
+
+def default_grid_spacing(max_points: int) -> float:
+    """Spacing [m] that gives about ``max_points`` points over the common footprint."""
+    x0, x1, y0, y1 = grid_footprint()
+    return float(np.sqrt((x1 - x0) * (y1 - y0) / max(int(max_points), 4)))
+
+
 def generate_em_surveys(outdir: str, scale: float, max_points: int,
-                         eca_noise_level: float, seed: int) -> list[dict]:
+                         eca_noise_level: float, seed: int,
+                         layout: str = "random", grid_spacing: float | None = None) -> list[dict]:
+    """Write the synthetic EM epochs.
+
+    layout "random" (default, legacy): uniform random points per epoch, count and footprint of the real epoch
+        (downsampled by ``scale`` / ``max_points``), so epochs differ and the maps have gaps.
+    layout "grid": the SAME regular grid in every epoch (spacing ``grid_spacing`` m, default from ``max_points``)
+        over the footprint common to the non-degraded real epochs, constant elevation. Epochs then differ only
+        by the truth (season) and noise, and the binned maps have no sampling gaps.
+    """
+    if layout not in LAYOUTS:
+        raise ValueError(f"unknown layout {layout!r}; choose from {LAYOUTS}")
+    if layout == "grid":
+        spacing = float(grid_spacing) if grid_spacing else default_grid_spacing(max_points)
+        grid_x, grid_y = regular_grid(*grid_footprint(), spacing)
+        print(f"[EM] regular grid: {len(grid_x)} points, spacing {spacing:.2f} m, identical in every epoch")
     em_dir = os.path.join(outdir, "EMI_MFC2_synthetic")
     gt_dir = os.path.join(outdir, "ground_truth")
     os.makedirs(em_dir, exist_ok=True)
@@ -292,9 +337,15 @@ def generate_em_surveys(outdir: str, scale: float, max_points: int,
 
     for raw_idx, ddmmyy, iso_date, n_real, x0, x1, y0, y1, z0, z1 in REAL_EM_EPOCHS:
         rng = np.random.default_rng(seed + raw_idx)
-        n_points = int(np.clip(round(n_real * scale), 20, max_points))
-        x, y = _sample_points(n_points, x0, x1, y0, y1, rng)
-        elev = rng.uniform(z0, z1, size=n_points)
+        if layout == "grid":
+            x, y = grid_x.copy(), grid_y.copy()
+            n_points = len(x)
+            elev = np.full(n_points, 0.5 * (z0 + z1))
+            x0, x1, y0, y1 = grid_footprint()
+        else:
+            n_points = int(np.clip(round(n_real * scale), 20, max_points))
+            x, y = _sample_points(n_points, x0, x1, y0, y1, rng)
+            elev = rng.uniform(z0, z1, size=n_points)
 
         # Deterministic ground truth (no noise) -- saved for scoring, NOT
         # fed to the pipeline. This is the recoverable signal; the noisy
@@ -562,6 +613,14 @@ def main():
     ap.add_argument("--max-points", type=int, default=150,
                      help="Hard cap on points per EM epoch regardless of --scale "
                           "(keeps the smoke test fast).")
+    ap.add_argument("--layout", choices=LAYOUTS, default="random",
+                     help="EM sampling layout: random (default, legacy: random points, count and footprint differ per "
+                          "epoch) or grid (the same regular grid in every epoch over the footprint common to the "
+                          "non-degraded epochs; see --grid-spacing).")
+    ap.add_argument("--grid-spacing", type=float, default=None, metavar="M",
+                     help="--layout grid: spacing [m] in x and y (default: about --max-points points). The probe "
+                          "match uses window_m (3 m in the scenario): a station finds an EM point only within that "
+                          "distance, so a coarse grid leaves probes unmatched.")
     ap.add_argument("--eca-noise", type=float, default=0.03)
     ap.add_argument("--tdr-noise-std", type=float, default=0.015)
     ap.add_argument("--tdr-freq-days", type=int, default=1,
@@ -595,6 +654,7 @@ def main():
     em_records = generate_em_surveys(
         args.outdir, scale=args.scale, max_points=args.max_points,
         eca_noise_level=args.eca_noise, seed=args.seed,
+        layout=args.layout, grid_spacing=args.grid_spacing,
     )
     start_date = REAL_EM_EPOCHS[0][2]
     end_date = REAL_EM_EPOCHS[-1][2]
