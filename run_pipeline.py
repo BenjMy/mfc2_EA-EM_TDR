@@ -5145,6 +5145,16 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             theta_true=theta_true_realization,
             scenario_name=cfg.name if cfg else "default")
 
+        # STEP 6g — LAYER x SURVEY MAPS (theta, truth, error, uncertainty; diagnostic only)
+        steps_step6.run_step6g_layer_grids(
+            reporter, selected_output=selected_output, theta_true=theta_true_realization,
+            depths0=DEPTHS0, x_transect=x_transect, utm_x=utm_x, utm_y=utm_y,
+            em_fnames=EM_FNAMES, probe_x_coords=PROBE_X_COORDS,
+            probe_x_coords_utm=PROBE_X_COORDS_UTM, probe_y_coords_utm=PROBE_Y_COORDS_UTM,
+            probe_depths=PROBE_DEPTHS, output_dir=OUTPUT_DIR, output_model_dir=OUTPUT_MODEL_DIR,
+            scenario_name=cfg.name if cfg else "default", window_m=WINDOW_M,
+            theta_limits=theta_limits)
+
         # -----------------------------------------------------------------------
         # STEP 6e — FORWARD-SIMULATE ECa FROM THE OPTIMAL MODEL
         #   Same "inject the weighted-average EC model" idea used by

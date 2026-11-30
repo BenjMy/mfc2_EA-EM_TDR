@@ -14,6 +14,7 @@ import plot_emagpy_diagnostics as pediag
 import plot_solution_diagnostics as psol
 import plot_water_content as pwc
 import swc_uncertainty as swcu
+from plots import layer_grids as lgrid
 from steps._common import resolve_npy_path as _resolve_npy_path
 
 
@@ -491,3 +492,47 @@ def run_step6f_swc_uncertainty(reporter, *, models_clean, ranking, member_fits,
         return None
     finally:
         reporter.end_step("Step 6f")
+
+
+def run_step6g_layer_grids(reporter, *, selected_output, theta_true, depths0, x_transect,
+                           utm_x, utm_y, em_fnames, probe_x_coords, probe_x_coords_utm,
+                           probe_y_coords_utm, probe_depths, output_dir, output_model_dir,
+                           scenario_name, window_m, theta_limits="zero_p98"):
+    """STEP 6g: layer x survey grids of theta, truth, error and uncertainty
+    (``plots/layer_grids.py``). Runs after Step 6f because it reads ``theta_std_total.npy``.
+    Diagnostic only: never raises.  Returns the list of written paths.
+    """
+    reporter.step("Step 6g", "Layer-by-layer SWC / error maps")
+    try:
+        calc = pwc._extract_theta_calc(selected_output)
+        std = None
+        std_path = os.path.join(output_model_dir, "theta_std_total.npy")
+        # A run folder is new per run; a missing file just means Step 6f was skipped.
+        if os.path.isfile(std_path):
+            std = np.load(std_path)
+        stations = None
+        if probe_x_coords_utm is not None and probe_y_coords_utm is not None:
+            stations = np.unique(np.column_stack([probe_x_coords_utm, probe_y_coords_utm])
+                                 .astype(float), axis=0)
+        n_time = calc.shape[0] if calc.ndim == 3 else 1
+        fnames = [em_fnames] if isinstance(em_fnames, (str, os.PathLike)) else list(em_fnames or [])
+        footprints = labels = None
+        if len(fnames) == n_time:
+            footprints = lgrid.survey_footprints(fnames)
+            labels = [os.path.splitext(os.path.basename(str(f)))[0] for f in fnames]
+        paths = lgrid.write_layer_grids(
+            theta_calc=calc, theta_true=theta_true, theta_std=std,
+            cv_map=getattr(selected_output, "cv_map", None), depths0=depths0,
+            x_transect=x_transect, utm_x=utm_x, utm_y=utm_y, out_dir=output_dir,
+            scenario_name=scenario_name, survey_labels=labels, footprints=footprints,
+            stations_utm=stations if utm_x is not None else None, probe_x=probe_x_coords,
+            probe_depths=probe_depths, window_m=window_m, theta_limits=theta_limits,
+            log=reporter.log)
+        for p in paths:
+            reporter.log(f"[STEP 6g] -> {p}")
+        return paths
+    except Exception as e:  # diagnostic only
+        reporter.log(f"[STEP 6g][WARN] layer grids skipped: {e!r}")
+        return []
+    finally:
+        reporter.end_step("Step 6g")
