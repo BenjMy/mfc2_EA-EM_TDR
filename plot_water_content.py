@@ -1012,7 +1012,7 @@ def plot_water_content_xy_timelapse(
     theta_vmin: float = 0.0,
     theta_vmax: float = 45.0,
     cmap: str = "Blues",
-    n_cols: int = 2,
+    n_cols: int | None = None,
     output_dir: str = ".",
     scenario_name: str = "scenario",
     dpi: int = 150,
@@ -1074,6 +1074,8 @@ def plot_water_content_xy_timelapse(
     if survey_labels is None:
         survey_labels = [f"t = {i}" for i in range(n_time)]
 
+    if n_cols is None:      # auto: <= 4 epochs in one row, else two rows (7 epochs -> 4 x 2), at most 5 columns
+        n_cols = n_time if n_time <= 4 else min(5, int(np.ceil(n_time / 2)))
     n_rows = int(np.ceil(n_time / n_cols))
     # Compact figure: every panel shares the x and y axes (same extent, ticks and labels only on the outer
     # panels), the panels are packed tightly (constrained layout) and ONE small colorbar serves all of them.
@@ -1115,6 +1117,7 @@ def plot_water_content_xy_timelapse(
             coverage_hatch_alpha=coverage_hatch_alpha,
             coverage_style=coverage_style, coverage_alpha_min=coverage_alpha_min,
         )
+        ax.xaxis.set_major_locator(plt.MaxNLocator(3))      # few ticks: labels of neighbouring panels do not overlap
         if not show_x:
             ax.tick_params(labelbottom=False)
         if not show_y:

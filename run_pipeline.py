@@ -1259,7 +1259,7 @@ def _load_real_data(em_dir: str, tdr_dir: str, coord_file: str,
 def _config_fingerprint(depths0, fixed_depths, param_grid, cond_ranges, gamma,
                           drop_coils=None, spatial_match_tolerance_m=None,
                           pin_layers=None, pin_source=None,
-                          em_subsample=None, epochs=None, members=None) -> str:
+                          em_subsample=None, epochs=None, members=None, data_signature=None) -> str:
     """
     Stable content hash of everything that determines the inversion outputs
     cached in Step 1 (ensemble_cache_*.pkl). Used to auto-invalidate a cache
@@ -1300,8 +1300,28 @@ def _config_fingerprint(depths0, fixed_depths, param_grid, cond_ranges, gamma,
         # --stage map: only the calibration-selected members are inverted, so the
         # member set must be part of the key (param_grid alone describes the full grid).
         payload["members"] = [list(m) for m in members]
+    if data_signature:
+        # Only for the synthetic mirror (its files are regenerated in place, e.g. random -> grid layout),
+        # so every real-data cache keeps its hash.
+        payload["data_signature"] = data_signature
     blob = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()[:16]
+
+
+def _mirror_data_signature(em_fnames) -> str | None:
+    """Content hash of the EM files when they belong to the synthetic mirror, else None."""
+    files = [em_fnames] if isinstance(em_fnames, (str, os.PathLike)) else list(em_fnames or [])
+    if not files or not any("synthetic" in os.path.dirname(str(f)).lower() for f in files):
+        return None
+    h = hashlib.sha256()
+    for f in sorted(str(f) for f in files):
+        h.update(os.path.basename(f).encode())
+        try:
+            with open(f, "rb") as fh:
+                h.update(fh.read())
+        except OSError:
+            h.update(b"?")
+    return h.hexdigest()[:16]
 
 
 def _is_timelapse(fnames) -> bool:
@@ -2643,6 +2663,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             spatial_match_tolerance_m=_fingerprint_tolerance,
             pin_layers=PIN_LAYERS, pin_source=PIN_SOURCE,
             em_subsample=EM_SUBSAMPLE if data_source == "real" else None,
+            data_signature=_mirror_data_signature(EM_FNAMES) if data_source == "real" else None,
             epochs=(
                 REAL_DATA_DIAG["epoch_indices"]
                 if (quick and quick_epochs is not None and data_source == "real"

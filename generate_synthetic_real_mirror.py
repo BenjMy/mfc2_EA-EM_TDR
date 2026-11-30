@@ -604,8 +604,10 @@ def main():
                           "Omit it and use --standin-stations when the file is not available.")
     ap.add_argument("--standin-stations", type=int, default=None, metavar="N",
                      help="Build N stand-in stations inside the survey footprint instead of "
-                          "reading --coord-csv (NOT the real layout; see make_standin_coords).")
-    ap.add_argument("--outdir", default="./synthetic_real_mirror")
+                          "reading --coord-csv (NOT the real layout; see make_standin_coords). "
+                          "Default: 20 when --coord-csv is not given.")
+    ap.add_argument("--outdir", default="mfc2_synthetic",
+                     help="Output folder (default mfc2_synthetic = the folder --data synthetic reads).")
     ap.add_argument("--scale", type=float, default=0.01,
                      help="Fraction of the REAL per-epoch point count to simulate "
                           "(default 0.01 -- fast smoke-test scale; use up to 1.0 "
@@ -613,12 +615,12 @@ def main():
     ap.add_argument("--max-points", type=int, default=150,
                      help="Hard cap on points per EM epoch regardless of --scale "
                           "(keeps the smoke test fast).")
-    ap.add_argument("--layout", choices=LAYOUTS, default="random",
-                     help="EM sampling layout: random (default, legacy: random points, count and footprint differ per "
-                          "epoch) or grid (the same regular grid in every epoch over the footprint common to the "
-                          "non-degraded epochs; see --grid-spacing).")
-    ap.add_argument("--grid-spacing", type=float, default=None, metavar="M",
-                     help="--layout grid: spacing [m] in x and y (default: about --max-points points). The probe "
+    ap.add_argument("--layout", choices=LAYOUTS, default="grid",
+                     help="EM sampling layout: grid (default: the same regular grid in every epoch over the footprint "
+                          "common to the non-degraded epochs; see --grid-spacing) or random (legacy: random points, "
+                          "count and footprint differ per epoch).")
+    ap.add_argument("--grid-spacing", type=float, default=6.0, metavar="M",
+                     help="--layout grid: spacing [m] in x and y (default 6; 0 = about --max-points points). The probe "
                           "match uses window_m (3 m in the scenario): a station finds an EM point only within that "
                           "distance, so a coarse grid leaves probes unmatched.")
     ap.add_argument("--eca-noise", type=float, default=0.03)
@@ -646,7 +648,7 @@ def main():
     os.makedirs(args.outdir, exist_ok=True)
     if args.coord_csv is None:
         if args.standin_stations is None:
-            ap.error("give --coord-csv (real layout) or --standin-stations N")
+            args.standin_stations = 20
         args.coord_csv = make_standin_coords(args.outdir, args.standin_stations, args.seed)
     elif args.standin_stations is not None:
         ap.error("--coord-csv and --standin-stations are mutually exclusive")
