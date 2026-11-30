@@ -91,7 +91,7 @@ def main(argv: "list[str] | None" = None) -> int:
     ap.add_argument("--no-position", action="store_true", help="skip the truth plots the swc preset enables")
     g = ap.add_argument_group("swc filters (only with --preset swc; several values allowed)")
     g.add_argument("--smc", nargs="+", choices=["homo", "hetero"])
-    g.add_argument("--ws", nargs="+", choices=["homo", "hetero"])
+    g.add_argument("--ws", nargs="+", choices=["homo", "hetero", "heterox", "heteroz"])
     g.add_argument("--reg", nargs="+", choices=["noreg", "beta", "gamma", "both"])
     g.add_argument("--dist", nargs="+", choices=["spread", "clustered", "random"])
     g.add_argument("--n", nargs="+", type=int, help="number of SWC positions")

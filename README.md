@@ -402,15 +402,15 @@ Results: `comparison_output/1d_surface_vs_full_free{K}/` and `comparison_output/
 
 ## Number / distribution of SWC probes study (1-D synthetic)
 
-`study_swc_design.py` generates the scenarios, runs them, scores `theta_calc` against the synthetic truth and draws the comparison figures. Factors: number of SWC positions `n` (1, 2, 3, 5, 10), their distribution (`spread` / `clustered` / `random`), truth soil moisture (`smc` homo / hetero), truth Waxman-Smits parameters (`ws` homo / hetero), number of free WS parameters `K` (0-4, **K = 0 included by default**; 0 = all four known, the floor), the EMagPy regularisation (`noreg` / `beta` / `gamma` / `both`), what is known (`pin`) with an error on it (`err`), and the EM inversion method (`em`: `lbfgsbfix` by default / `lbfgsb` / `rope` / `base`, see 2b and "EM inversion method and speed"). `ws` has `homo`, the legacy `hetero` (m and sigma_s along x AND a and sigma_w with depth, mixed) and the separate cases `heterox` (lateral only: m, sigma_s along x) and `heteroz` (depth only: same ranges over the horizons), plus the soil-like versions `soilhomo` / `soilheterox` / `soilheteroz` (baseline a, m, sigma_w, sigma_s = 0.8, 2, 100, 100 instead of 0.5, 3, 500, 100).
+`study_swc_design.py` generates the scenarios, runs them, scores `theta_calc` against the synthetic truth and draws the comparison figures. Factors: number of SWC positions `n` (1, 2, 3, 5, 10), their distribution (`spread` / `clustered` / `random`), truth soil moisture (`smc` homo / hetero), truth Waxman-Smits parameters (`ws` homo / heterox / heteroz), number of free WS parameters `K` (0-4, **K = 0 included by default**; 0 = all four known, the floor), the EMagPy regularisation (`noreg` / `beta` / `gamma` / `both`), what is known (`pin`) with an error on it (`err`), and the EM inversion method (`em`: `lbfgsbfix` by default / `lbfgsb` / `rope` / `base`, see 2b and "EM inversion method and speed"). By default `ws` runs `homo` and the separate cases `heterox` (lateral only: m, sigma_s along x) and `heteroz` (depth only: same ranges over the horizons); the legacy `hetero` (m and sigma_s along x AND a and sigma_w with depth, mixed) is opt-in (`--ws hetero`). There are also the soil-like versions `soilhomo` / `soilheterox` / `soilheteroz` (baseline a, m, sigma_w, sigma_s = 0.8, 2, 100, 100 instead of 0.5, 3, 500, 100).
 
 ```bash
 python study_swc_design.py --dry-run                      # write + validate the scenarios, print the commands
 python study_swc_design.py --preset smoke --fast          # smoke test of the whole chain (8 short runs)
-python study_swc_design.py --preset oat                   # one factor at a time around the reference (16 runs)
-python study_swc_design.py --preset main --keep-going --resume   # truth x K x n, + distribution and reg at n = 5 (176 runs)
+python study_swc_design.py --preset oat                   # one factor at a time around the reference (17 runs)
+python study_swc_design.py --preset main --keep-going --resume   # truth x K x n, + distribution and reg at n = 5 (264 runs)
 python study_swc_design.py --analyze-only                 # redo summary + figures from the run log
-# what is known (pin) x truths; truths default to homo, heterox, heteroz (15 runs; --ws hetero = legacy mix)
+# what is known (pin) x truths (15 runs; --ws hetero = legacy mix)
 python study_swc_design.py --preset known --dry-run
 python study_swc_design.py --preset known --resume --keep-going
 python study_swc_design.py --preset known --ws heterox heteroz --resume --keep-going      # only lateral and depth cases
@@ -428,11 +428,30 @@ python study_swc_design.py --preset oat --em-method lbfgsb      # L-BFGS-B with 
 
 Solver and speed of the study: the synthetic base scenarios have free depths, so plain `lbfgsb` is the slow variant; the default `lbfgsbfix` pins the interfaces at the truth layers (removes the depth question from the WS study on purpose; about 1.4 s against 11 s per Step-1 task in a quick run). Each run is one pipeline call with its own process pool (one worker per core, at most one per task), so `--em-njobs` only matters when a run has fewer tasks than cores. Runs made before the default changed were ROPE and carry no `_em` suffix (`base` in the log): `base` now means the scenario file's own method, which is L-BFGS-B, so use `--em-method rope` to repeat them.
 
-Presets: `smoke` 8, `oat` 16, `main` 176, `full` 720 runs (K = 0 counts once per truth and regularisation, at the smallest `n`: it fits nothing, so it does not depend on `n` or the distribution). A synthetic run always repeats Step 1 (the ensemble cache is real-data only), so each run costs a full pipeline run (3-5 min; `--fast` passes `--quick`, a smoke test and never a result).
+Presets: `smoke` 8, `oat` 17, `main` 264, `full` 1080 runs (K = 0 counts once per truth and regularisation, at the smallest `n`: it fits nothing, so it does not depend on `n` or the distribution). A synthetic run always repeats Step 1 (the ensemble cache is real-data only), so each run costs a full pipeline run (3-5 min; `--fast` passes `--quick`, a smoke test and never a result).
 
 Definitions: `smc homo` = `homogeneous: true`; `ws homo` = `ws_xy_variation: false` (true a, m, sigma_w, sigma_s = 0.5, 3, 500, 100 everywhere); `ws hetero` = m and sigma_s vary along x and a, sigma_w change below horizon 1 (`sweeps.HETERO_LAYER_PARAMS`); `beta` = `param_grid.beta`, `gamma` = temporal smoothing (3 epochs); freed in the order sigma_s, m, sigma_w, a as in the surface-vs-full study. Probe layouts are written to `probes/*.csv` and passed with `--probe-xyz`; the pipeline re-anchors a probe file at the survey origin, so every layout contains x = 0 (`clustered` = the first n survey points, `random` = x = 0 plus n-1 seeded random points). Layouts that coincide (n = 1, n = 10) are run once. The calibration start of the free m, sigma_w, sigma_s is shifted by `--p0-bias` (default +20 %): with a homogeneous WS truth the repo default `lab_p0` is the truth itself.
 
 Run log: the study writes to its own `mfc2_outputs/run_log_swc_study.csv` (override with `--log-file`), so its synthetic runs stay out of the shared real-data `mfc2_outputs/run_log.csv`; `compare_scenarios.sh` only sees the shared log unless you pass `--log-file mfc2_outputs/run_log_swc_study.csv`.
+
+### Plot the study results
+
+Nothing is re-run: both commands read `mfc2_outputs/run_log_swc_study.csv` and the run folders.
+
+```bash
+# truth-based figures (table below) -> comparison_output/swc_design_study/
+# give the SAME --preset / filters as for the runs: only those designs are collected
+python study_swc_design.py --preset full --analyze-only
+
+# every finished run in the log, RMSE at the probes -> comparison_output/swc_log_plots/
+python plot_swc_study_log.py --list      # how many runs are found
+python plot_swc_study_log.py
+
+# side-by-side comparison of selected runs
+python auto_compare.py --preset swc --list
+```
+
+The reference design of the one-factor plots is `smc=hetero, ws=heterox, spread, n=5, K=4, noreg`; a plot whose runs are missing is skipped. Runs of the legacy mixed truth (`ws=hetero`) need `--ws hetero` with `--analyze-only`.
 
 Outputs in `comparison_output/swc_design_study/`: `study_summary.csv` (RMSE / MAE / bias / R2 vs truth, error at and away from probe positions, per layer), `study_report.md`, and
 

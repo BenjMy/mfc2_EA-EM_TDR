@@ -158,7 +158,7 @@ LEVELS = {
     "n": (1, 2, 3, 5, 10),
     "dist": ("spread", "clustered", "random"),
     "smc": ("homo", "hetero"),
-    "ws": ("homo", "hetero"),
+    "ws": ("homo", "heterox", "heteroz"),   # unmixed cases; the legacy "hetero" is opt-in (--ws hetero)
     "k": (0, 1, 2, 3, 4),         # K = 0 (nothing calibrated: the floor) is part of the default levels
     "reg": ("noreg", "beta", "gamma", "both"),
     "pin": ("k",),                # legacy: K picks the free parameters (sigma_s, m, sigma_w, a in that order)
@@ -171,11 +171,12 @@ K_CHOICES = LEVELS["k"]         # accepted by --free-k
 PIN_KNOWN = {"none": (), "sw": ("sigma_w",), "sws": ("sigma_w", "sigma_s"), "am": ("a", "m"),
              "all": ("a", "m", "sigma_w", "sigma_s")}
 PIN_CHOICES = ("k", *PIN_KNOWN)      # accepted by --pin
-# Truths of the `known` preset when --ws is not given: lateral-only and depth-only heterogeneity are separate
-# cases (the legacy `hetero` mixes both: m, sigma_s along x AND a, sigma_w with depth; it stays for old runs).
+# Truths of the `known` preset when --ws is not given (same as the other presets): lateral-only and depth-only
+# heterogeneity are separate cases (the legacy `hetero` mixes both: m, sigma_s along x AND a, sigma_w with
+# depth; it stays for old runs).
 KNOWN_WS = ("homo", "heterox", "heteroz")
 
-REFERENCE = {"n": 5, "dist": "spread", "smc": "hetero", "ws": "hetero", "k": 4, "reg": "noreg", "pin": "k", "err": 0,
+REFERENCE = {"n": 5, "dist": "spread", "smc": "hetero", "ws": "heterox", "k": 4, "reg": "noreg", "pin": "k", "err": 0,
              "em": em_options.DEFAULT_EM}
 FACTORS = ("smc", "ws", "reg", "dist", "n", "k", "pin", "err", "em")
 ERR_PINS = tuple(p for p, known in PIN_KNOWN.items() if 0 < len(known) < len(PARAMS))   # pins that can carry err
@@ -383,7 +384,7 @@ def preset_blocks(preset: str, levels: dict) -> list[dict]:
         return [{**ref, "ws": list(levels["ws"]), "pin": pins, "err": list(levels["err"])}]
     if preset == "smoke":
         two = lambda f: [levels[f][0], levels[f][-1]] if len(levels[f]) > 1 else list(levels[f])
-        return [{**ref, "smc": two("smc"), "ws": ["hetero" if "hetero" in levels["ws"] else levels["ws"][0]],
+        return [{**ref, "smc": two("smc"), "ws": ref["ws"],
                  "n": [1, 5] if {1, 5} <= set(levels["n"]) else two("n"),
                  "k": [1, 4] if {1, 4} <= set(levels["k"]) else two("k")}]      # smoke: K = 1 / 4 (K = 0 merges over n)
     raise ValueError(f"unknown preset {preset!r}")

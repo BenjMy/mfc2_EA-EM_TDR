@@ -497,7 +497,7 @@ def run_step6f_swc_uncertainty(reporter, *, models_clean, ranking, member_fits,
 def run_step6g_layer_grids(reporter, *, selected_output, theta_true, depths0, x_transect,
                            utm_x, utm_y, em_fnames, probe_x_coords, probe_x_coords_utm,
                            probe_y_coords_utm, probe_depths, output_dir, output_model_dir,
-                           scenario_name, window_m, theta_limits="zero_p98"):
+                           scenario_name, window_m, theta_limits="zero_p98", gt_dir=None):
     """STEP 6g: layer x survey grids of theta, truth, error and uncertainty
     (``plots/layer_grids.py``). Runs after Step 6f because it reads ``theta_std_total.npy``.
     Diagnostic only: never raises.  Returns the list of written paths.
@@ -519,7 +519,7 @@ def run_step6g_layer_grids(reporter, *, selected_output, theta_true, depths0, x_
         footprints = labels = None
         if len(fnames) == n_time:
             footprints = lgrid.survey_footprints(fnames)
-            labels = [os.path.splitext(os.path.basename(str(f)))[0] for f in fnames]
+            labels = [os.path.splitext(os.path.basename(str(f)))[0].removeprefix("processed_") for f in fnames]
         paths = lgrid.write_layer_grids(
             theta_calc=calc, theta_true=theta_true, theta_std=std,
             cv_map=getattr(selected_output, "cv_map", None), depths0=depths0,
@@ -528,6 +528,20 @@ def run_step6g_layer_grids(reporter, *, selected_output, theta_true, depths0, x_
             stations_utm=stations if utm_x is not None else None, probe_x=probe_x_coords,
             probe_depths=probe_depths, window_m=window_m, theta_limits=theta_limits,
             log=reporter.log)
+        try:
+            n_points, n_layers = calc.shape[-2], calc.shape[-1]
+            ws = lgrid.load_ws_params(output_model_dir, n_points, n_layers)
+            if ws is not None:
+                x = utm_x if utm_x is not None else x_transect
+                y = utm_y if utm_y is not None else np.zeros(n_points)
+                truth = lgrid.ws_truth_params(gt_dir, x, y, depths0) if gt_dir else None
+                paths += lgrid.write_ws_grids(
+                    params=ws[0], fallback=ws[1], truth=truth, depths0=depths0,
+                    out_dir=output_dir, scenario_name=scenario_name, utm_x=utm_x, utm_y=utm_y,
+                    x_transect=x_transect, stations_utm=stations if utm_x is not None else None,
+                    window_m=window_m)
+        except Exception as e:  # the theta grids above are kept
+            reporter.log(f"[STEP 6g][WARN] Waxman-Smits maps skipped: {e!r}")
         for p in paths:
             reporter.log(f"[STEP 6g] -> {p}")
         return paths

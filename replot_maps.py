@@ -132,8 +132,8 @@ def replot_layer_grids(run_dir: str, scenario: str, depths0, window_m: float | N
     """Layer x survey grids (plots/layer_grids.py) of one map run, from ``maps.nc``.
 
     ``gt_dir`` (synthetic mirror: ``ground_truth_dir``) adds the truth and error maps; it needs
-    ``em_dir`` to know which survey each epoch is. The Step 5 CV is not stored in ``maps.nc``,
-    so there is no ``_cv`` figure here.
+    ``em_dir`` to know which survey each epoch is. The CV and the Waxman-Smits parameter maps
+    are read from the ``.npy`` files next to ``maps.nc`` and skipped when those are absent.
     """
     from plots import layer_grids as lgrid          # lazy: the plain XY replot does not need it
 
@@ -158,7 +158,10 @@ def replot_layer_grids(run_dir: str, scenario: str, depths0, window_m: float | N
             print(f"[plot-map] WARNING: no truth / error maps: {exc}")
     probes = load_probe_xy(coord_file)
     stations = np.column_stack(probes) if probes is not None else None
-    return lgrid.write_layer_grids(
+    om = os.path.join(run_dir, "output_model")
+    cv_path = os.path.join(om, "cv_map.npy")
+    paths = lgrid.write_layer_grids(
+        cv_map=np.load(cv_path) if os.path.isfile(cv_path) else None,
         theta_calc=theta, theta_true=truth,
         theta_std=ds["theta_std_total"].values if "theta_std_total" in ds else None,
         depths0=depths0, x_transect=x, utm_x=x if two_d else None, utm_y=y if two_d else None,
@@ -167,6 +170,15 @@ def replot_layer_grids(run_dir: str, scenario: str, depths0, window_m: float | N
         stations_utm=stations if two_d else None,
         footprints=lgrid.survey_footprints(fnames) if fnames else None,
         window_m=window_m, theta_limits=theta_limits)
+    ws = lgrid.load_ws_params(om, theta.shape[1], theta.shape[2])
+    if ws is not None:
+        paths += lgrid.write_ws_grids(
+            params=ws[0], fallback=ws[1],
+            truth=lgrid.ws_truth_params(gt_dir, x, y, depths0) if gt_dir else None,
+            depths0=depths0, out_dir=os.path.join(run_dir, "replot"), scenario_name=scenario,
+            utm_x=x if two_d else None, utm_y=y if two_d else None, x_transect=x,
+            stations_utm=stations if two_d else None, window_m=window_m)
+    return paths
 
 
 def main(argv: list[str] | None = None) -> int:

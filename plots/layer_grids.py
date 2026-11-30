@@ -13,11 +13,20 @@ Suffixes: none (calculated theta), ``_truth``, ``_error`` (calc - truth, signed)
 A per-cell RMSE of one realisation is |error|, so there is no separate per-survey RMSE map:
 the pooled RMSE / MAE / bias of each panel, layer and survey are written in the titles.
 
-Pixels are the mean of the points falling in them; empty pixels stay blank (no
-interpolation). All theta quantities are drawn in % vol. Display only.
+Every figure exists twice: as is (pixel = mean of the points falling in it, empty pixels
+blank) and ``..._interp.png`` (linear interpolation on a fine regular grid, the look of
+``truth_xy`` / ``truth_xz``; blank further than ``max_gap`` from any point). The numbers in
+the titles always come from the points, never from the interpolated image.
+
+Waxman-Smits parameters (interpolated, ``write_ws_grids``):
+``ws_params_xy_<scenario>.png`` rows = layers, columns = a, m, sigma_w, sigma_s;
+``ws_params_xz_<scenario>.png`` rows = parameters; ``..._truth.png`` for the mirror.
+
+All theta quantities are drawn in % vol. Display only.
 """
 from __future__ import annotations
 
+import itertools
 import os
 
 import numpy as np
@@ -27,7 +36,7 @@ matplotlib.use(os.environ.get("MPLBACKEND", "Agg"))
 import matplotlib.pyplot as plt  # noqa: E402
 
 from plot_water_content import _bin_stats_to_grid, _theta_color_limits, _z_bounds  # noqa: E402
-from plots.synthetic_truth import THETA_CMAP, layer_labels  # noqa: E402
+from plots.synthetic_truth import SIGMA_CMAP, THETA_CMAP, layer_labels  # noqa: E402
 
 ERROR_CMAP, ABS_CMAP, UNC_CMAP = "RdBu", "YlOrRd", "magma_r"   # RdBu: red = too dry, blue = too wet
 
@@ -85,13 +94,53 @@ def survey_footprints(em_fnames) -> list:
     return out
 
 
+INTERP_N = 150          # grid points per axis of the interpolated images (as truth_xy)
+
+
+def interpolate_xy(x, y, values, max_gap: float, n: int = INTERP_N):
+    """Linear interpolation of the finite ``values`` on an n x n grid. Cells further than
+    ``max_gap`` from every finite point are NaN. Returns (grid, (x0, x1, y0, y1))."""
+    from scipy.interpolate import griddata
+    from scipy.spatial import cKDTree
+    x, y, v = (np.asarray(a, float) for a in (x, y, values))
+    ext = (float(np.nanmin(x)), float(np.nanmax(x)), float(np.nanmin(y)), float(np.nanmax(y)))
+    gx, gy = np.meshgrid(np.linspace(*ext[:2], n), np.linspace(*ext[2:], n))
+    ok = np.isfinite(v) & np.isfinite(x) & np.isfinite(y)
+    pts = np.column_stack([x[ok], y[ok]])
+    if not ok.any():
+        return np.full(gx.shape, np.nan), ext
+    try:                                    # needs >= 3 non-collinear points
+        grid = griddata(pts - pts[0], v[ok], (gx - pts[0, 0], gy - pts[0, 1]), method="linear")
+    except (ValueError, RuntimeError):      # QhullError is a RuntimeError / ValueError
+        grid = np.full(gx.shape, np.nan)
+    dist, near = cKDTree(pts).query(np.column_stack([gx.ravel(), gy.ravel()]))
+    dist, near = dist.reshape(gx.shape), near.reshape(gx.shape)
+    hole = ~np.isfinite(grid)               # outside the hull: nearest point, still gap-limited
+    grid[hole] = v[ok][near[hole]]
+    grid[dist > max_gap] = np.nan
+    return grid, ext
+
+
+def interpolate_x(x, values, xs, max_gap: float) -> np.ndarray:
+    """1-D counterpart of :func:`interpolate_xy` (points sharing an x are averaged)."""
+    x, v = np.asarray(x, float), np.asarray(values, float)
+    ok = np.isfinite(x) & np.isfinite(v)
+    if not ok.any():
+        return np.full(len(xs), np.nan)
+    ux, inv = np.unique(x[ok], return_inverse=True)
+    uv = np.bincount(inv, weights=v[ok]) / np.bincount(inv)
+    out = np.interp(xs, ux, uv)
+    out[np.min(np.abs(xs[:, None] - ux[None, :]), axis=1) > max_gap] = np.nan
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Plan view: rows = layers, columns = surveys (or one column)
 # ---------------------------------------------------------------------------
 def plot_xy_layer_time_grid(field, utm_x, utm_y, depths0, survey_labels, out_path, *,
                             vmin, vmax, cmap, label, title, pixel_size_m,
                             stations=None, footprints=None, panel_titles=None,
-                            row_labels=None, col_titles=None) -> plt.Figure:
+                            row_labels=None, col_titles=None, interp=False) -> plt.Figure:
     """Draw ``field`` (n_time, n_pts, n_layers) as n_layers x n_time maps with one colour bar.
 
     stations     (n, 2) absolute UTM of the TDR stations, drawn on every panel
@@ -114,15 +163,18 @@ def plot_xy_layer_time_grid(field, utm_x, utm_y, depths0, survey_labels, out_pat
     for l in range(nl):
         for t in range(nt):
             ax = axes[l, t]
-            grid, (xa, xb, ya, yb), _ = _bin_stats_to_grid(
-                x, y, np.where(np.isfinite(field[t, :, l]), field[t, :, l], np.nan),
-                stat="mean", pixel_size_m=pixel_size_m, min_grid_res=4,
-            ) if np.isfinite(field[t, :, l]).any() else (None, (x0, x0 + 1, y0, y0 + 1), None)
-            if grid is None:
+            values = field[t, :, l]
+            if not np.isfinite(values).any():
                 ax.text(0.5, 0.5, "no data", transform=ax.transAxes, ha="center", va="center", fontsize=8)
             else:
+                if interp:
+                    grid, (xa, xb, ya, yb) = interpolate_xy(x, y, values, 1.5 * pixel_size_m)
+                else:
+                    grid, (xa, xb, ya, yb), _ = _bin_stats_to_grid(
+                        x, y, values, stat="mean", pixel_size_m=pixel_size_m, min_grid_res=4)
                 im = ax.imshow(grid, origin="lower", extent=[xa - x0, xb - x0, ya - y0, yb - y0],
-                               vmin=vmin, vmax=vmax, cmap=cmap, aspect="equal", interpolation="nearest")
+                               vmin=vmin, vmax=vmax, cmap=cmap, aspect="equal",
+                               interpolation="bilinear" if interp else "nearest")
             fp = footprints[t] if footprints is not None and t < len(footprints) else None
             if fp:
                 ax.plot(np.array([fp[0], fp[1], fp[1], fp[0], fp[0]]) - x0,
@@ -153,7 +205,7 @@ def plot_xy_layer_time_grid(field, utm_x, utm_y, depths0, survey_labels, out_pat
 # ---------------------------------------------------------------------------
 def plot_xz_time_grid(field, x, depths0, survey_labels, out_path, *, vmin, vmax, cmap, label,
                       title, pixel_size_m, probe_x=None, probe_depths=None,
-                      panel_titles=None) -> plt.Figure:
+                      panel_titles=None, interp=False) -> plt.Figure:
     """Draw ``field`` (n_time, n_pts, n_layers), already restricted to the section points, with
     one depth section per survey. ``x`` and ``probe_x`` share the same frame."""
     from scipy.stats import binned_statistic
@@ -161,7 +213,7 @@ def plot_xz_time_grid(field, x, depths0, survey_labels, out_path, *, vmin, vmax,
     nt, npt, nl = field.shape
     x = np.asarray(x, float)
     x0, x1 = float(np.nanmin(x)), float(np.nanmax(x))
-    nx = int(np.clip(round((x1 - x0) / pixel_size_m) + 1, 4, 500))
+    nx = INTERP_N if interp else int(np.clip(round((x1 - x0) / pixel_size_m) + 1, 4, 500))
     edges = np.linspace(x0, x1 if x1 > x0 else x0 + 1.0, nx + 1)
     z = _z_bounds(depths0)
     fig, axes = plt.subplots(nt, 1, figsize=(9.0, 2.1 * nt + 1.0), squeeze=False, sharex=True,
@@ -172,11 +224,15 @@ def plot_xz_time_grid(field, x, depths0, survey_labels, out_path, *, vmin, vmax,
         grid = np.full((nl, nx), np.nan)
         for l in range(nl):
             ok = np.isfinite(field[t, :, l]) & np.isfinite(x)
-            if ok.any():
+            if interp:
+                grid[l] = interpolate_x(x, field[t, :, l], 0.5 * (edges[:-1] + edges[1:]),
+                                        1.5 * pixel_size_m)
+            elif ok.any():
                 grid[l] = binned_statistic(x[ok], field[t, ok, l], statistic="mean", bins=edges)[0]
         im = ax.pcolormesh(edges - x0, z, np.ma.masked_invalid(grid), vmin=vmin, vmax=vmax, cmap=cmap)
         for d in depths0:
-            ax.axhline(float(d), color="k", lw=0.5, alpha=0.4)
+            ax.axhline(float(d), color="w" if interp else "k", lw=1.0 if interp else 0.5,
+                       alpha=1.0 if interp else 0.4)
         if probe_x is not None and probe_depths is not None:
             for d in np.unique(np.asarray(probe_depths, float)):
                 ax.axhline(d, color="k", lw=0.7, ls=":")
@@ -278,13 +334,17 @@ def write_layer_grids(*, theta_calc, depths0, out_dir, scenario_name, x_transect
     else:
         pixel = default_pixel_size(x_sec, np.zeros_like(x_sec), window_m)
 
-    for suffix, field, vmin, vmax, cmap, label, what, kind in specs:
+    for (suffix, field, vmin, vmax, cmap, label, what, kind), interp in itertools.product(
+            specs, (False, True)):
+        end = f"_layers{suffix}{'_interp' if interp else ''}.png"
+        if interp:
+            what += " (interpolated)"
         # In the error figures the stats are of the signed error, also for |error|.
         ref = err if kind == "error" else field
         if has_xy:
-            p = os.path.join(out_dir, f"water_content_xy_{scenario_name}_layers{suffix}.png")
+            p = os.path.join(out_dir, f"water_content_xy_{scenario_name}{end}")
             plot_xy_layer_time_grid(
-                field, utm_x, utm_y, depths0, survey_labels, p, vmin=vmin, vmax=vmax, cmap=cmap,
+                field, utm_x, utm_y, depths0, survey_labels, p, interp=interp, vmin=vmin, vmax=vmax, cmap=cmap,
                 label=label, pixel_size_m=pixel, stations=stations_utm, footprints=footprints,
                 title=f"{scenario_name}: {what}, plan view per layer and survey\n"
                       f"all layers and surveys: {stat_text(ref, kind)}  "
@@ -294,10 +354,10 @@ def write_layer_grids(*, theta_calc, depths0, out_dir, scenario_name, x_transect
                 row_labels=[f"{labels[l]}\n{stat_text(ref[:, :, l], kind)}" for l in range(nl)],
             )
             paths.append(p)
-        p = os.path.join(out_dir, f"water_content_xz_{scenario_name}_layers{suffix}.png")
+        p = os.path.join(out_dir, f"water_content_xz_{scenario_name}{end}")
         plot_xz_time_grid(
             field[:, in_sec], x_sec[in_sec], depths0, survey_labels, p, vmin=vmin, vmax=vmax,
-            cmap=cmap, label=label, pixel_size_m=pixel, probe_x=probe_sec_x,
+            cmap=cmap, label=label, pixel_size_m=pixel, probe_x=probe_sec_x, interp=interp,
             probe_depths=probe_depths,
             title=f"{scenario_name}: {what}, vertical section ({sec_text})",
             panel_titles=[f"{survey_labels[t]}   section: {stat_text(ref[t, in_sec], kind)}"
@@ -309,13 +369,164 @@ def write_layer_grids(*, theta_calc, depths0, out_dir, scenario_name, x_transect
         count = np.isfinite(err).sum(axis=0)
         with np.errstate(invalid="ignore", divide="ignore"):
             rmse_t = np.sqrt(np.nansum(err ** 2, axis=0) / count)          # (n_pts, n_layers)
-        p = os.path.join(out_dir, f"water_content_xy_{scenario_name}_layers_rmse_time.png")
-        plot_xy_layer_time_grid(
-            rmse_t[None], utm_x, utm_y, depths0, ["RMSE over surveys"], p, vmin=0.0,
-            vmax=_upper(rmse_t), cmap=ABS_CMAP, label="RMSE over surveys [% vol.]",
-            pixel_size_m=pixel, stations=stations_utm,
-            title=f"{scenario_name}: RMSE over {nt} surveys",
-            panel_titles=[[f"layer RMSE {error_stats(err[:, :, l])['rmse']:.2f}"] for l in range(nl)],
-        )
+        for interp in (False, True):
+            p = os.path.join(out_dir, f"water_content_xy_{scenario_name}_layers_rmse_time"
+                                      f"{'_interp' if interp else ''}.png")
+            plot_xy_layer_time_grid(
+                rmse_t[None], utm_x, utm_y, depths0, ["RMSE over surveys"], p, vmin=0.0,
+                vmax=_upper(rmse_t), cmap=ABS_CMAP, label="RMSE over surveys [% vol.]",
+                pixel_size_m=pixel, stations=stations_utm, interp=interp,
+                title=f"{scenario_name}: RMSE over {nt} surveys",
+                panel_titles=[[f"layer RMSE {error_stats(err[:, :, l])['rmse']:.2f}"] for l in range(nl)],
+            )
+            paths.append(p)
+    return paths
+
+
+# ---------------------------------------------------------------------------
+# Waxman-Smits parameters
+# ---------------------------------------------------------------------------
+WS_NAMES = ("a [-]", "m [-]", "sigma_w [mS/m]", "sigma_s [mS/m]")
+
+
+def load_ws_params(output_model_dir: str, n_points: int, n_layers: int):
+    """Parameters behind the run's maps as (n_points, n_layers, 4), or None.
+
+    ``ws_localized_params.npy`` (4, n_layers, n_points) when the maps are localized, else the
+    global per-horizon ``ws_params.npy`` (n_layers, 4) spread over the points.
+    Returns ``(params, fallback)``; fallback (n_layers, n_points) is None for global maps.
+    """
+    def load(name):
+        p = os.path.join(output_model_dir, name)
+        return np.load(p) if os.path.isfile(p) else None
+
+    loc = load("ws_localized_params.npy")
+    if loc is not None and loc.shape == (4, n_layers, n_points):
+        return np.transpose(loc, (2, 1, 0)).astype(float), load("ws_localized_fallback.npy")
+    glob_ = load("ws_params.npy")
+    if glob_ is not None and glob_.shape == (n_layers, 4):
+        return np.broadcast_to(glob_.astype(float), (n_points, n_layers, 4)).copy(), None
+    return None
+
+
+def ws_truth_params(gt_dir: str, x, y, depths0) -> np.ndarray:
+    """Mirror truth (n_points, n_layers, 4) of a, m, sigma_w, sigma_s on the pipeline layers
+    (thickness-weighted where the truth layering differs)."""
+    from mirror_truth import resample_layers
+    from plots import synthetic_truth as st
+    gen = st._gen()
+    keep = (list(gen.DEPTHS0), gen.WS_TRUTH_MODE)
+    try:
+        eps = st.load_epochs(gt_dir)
+        t_depths = np.asarray(eps[0]["depths"], float)
+        gen.configure_layers(t_depths)
+        st.detect_ws_mode(eps)                  # configures the generator's sigma_s mode
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        nl = len(t_depths) + 1
+        fields = [np.stack([np.full(x.shape, v) for _ in range(nl)], axis=1)
+                  for v in (gen.WS_A, gen.WS_M, gen.WS_SIGMA_W)]
+        fields.append(np.stack([np.broadcast_to(gen.ws_sigma_s_truth(x, y, l), x.shape)
+                                for l in range(nl)], axis=1))
+        return np.stack([resample_layers(f, t_depths, depths0) for f in fields], axis=-1)
+    finally:
+        gen.configure_layers(keep[0])
+        gen.configure_ws_truth(keep[1])
+
+
+def _range(values) -> tuple[float, float]:
+    """Colour range; a constant field is drawn flat (0.5x .. 1.5x its value)."""
+    v = _finite(values)
+    if v.size == 0:
+        return 0.0, 1.0
+    lo, hi = float(v.min()), float(v.max())
+    if hi - lo < 1e-9 * max(abs(hi), 1.0):
+        half = 0.5 * abs(hi) or 0.5
+        return lo - half, hi + half
+    return lo, hi
+
+
+def write_ws_grids(*, params, depths0, out_dir, scenario_name, utm_x, utm_y, x_transect,
+                   truth=None, fallback=None, stations_utm=None, window_m=None,
+                   section_band_m=15.0) -> list[str]:
+    """Interpolated maps of a, m, sigma_w, sigma_s (``params`` / ``truth`` shaped
+    (n_points, n_layers, 4)). Calculated and truth share each parameter's colour range."""
+    params = np.asarray(params, float)
+    npt, nl, _ = params.shape
+    has_xy = utm_x is not None and utm_y is not None
+    x = np.asarray(utm_x if has_xy else x_transect, float)
+    y = np.asarray(utm_y, float) if has_xy else np.zeros(npt)
+    pixel = default_pixel_size(x, y, window_m)
+    in_sec = np.ones(npt, dtype=bool)
+    if has_xy:
+        y_sec = float(np.median(y))
+        in_sec = np.abs(y - y_sec) <= section_band_m
+        if not in_sec.any():
+            in_sec = np.abs(y - y_sec) == np.min(np.abs(y - y_sec))
+    limits = [_range(params[:, :, k] if truth is None else
+                     np.concatenate([params[:, :, k].ravel(), truth[:, :, k].ravel()]))
+              for k in range(4)]
+    labels = layer_labels(np.asarray(depths0, float))
+    z = _z_bounds(depths0)
+    os.makedirs(out_dir, exist_ok=True)
+    paths = []
+    for suffix, field, what in (("", params, "calibrated"), ("_truth", truth, "TRUE")):
+        if field is None:
+            continue
+
+        def text(l, k):
+            v = _finite(field[:, l, k])
+            out = f"mean {v.mean():.3g}" if v.size else "no data"
+            if suffix == "" and truth is not None and v.size:
+                out += f" (truth {np.nanmean(truth[:, l, k]):.3g})"
+            if suffix == "" and fallback is not None:
+                out += f", {100 * np.mean(fallback[l]):.0f}% global fit"
+            return out
+
+        if has_xy:
+            x0, y0 = float(x.min()), float(y.min())
+            ratio = float(np.clip((np.ptp(y) or 1.0) / (np.ptp(x) or 1.0), 0.35, 1.6))
+            fig, axes = plt.subplots(nl, 4, figsize=(4.2 * 4, (3.2 * ratio + 0.6) * nl + 0.8),
+                                     squeeze=False, sharex=True, sharey=True, layout="constrained")
+            for k in range(4):
+                for l in range(nl):
+                    ax = axes[l, k]
+                    grid, (xa, xb, ya, yb) = interpolate_xy(x, y, field[:, l, k], 1.5 * pixel)
+                    im = ax.imshow(grid, origin="lower", extent=[xa - x0, xb - x0, ya - y0, yb - y0],
+                                   vmin=limits[k][0], vmax=limits[k][1], cmap=SIGMA_CMAP,
+                                   aspect="equal", interpolation="bilinear")
+                    if stations_utm is not None and len(stations_utm):
+                        ax.plot(stations_utm[:, 0] - x0, stations_utm[:, 1] - y0, "k^", ms=3.5,
+                                mfc="w", mew=0.7)
+                    ax.set_title((f"{WS_NAMES[k]}\n" if l == 0 else "") + text(l, k), fontsize=8)
+                fig.colorbar(im, ax=axes[:, k], shrink=0.7, pad=0.02)
+            for l in range(nl):
+                axes[l, 0].set_ylabel(f"{labels[l]}\ny - y0 [m]", fontsize=8)
+            fig.suptitle(f"{scenario_name}: {what} Waxman-Smits parameters, plan view", fontsize=10)
+            p = os.path.join(out_dir, f"ws_params_xy_{scenario_name}{suffix}.png")
+            fig.savefig(p, dpi=150, bbox_inches="tight")
+            plt.close(fig)
+            paths.append(p)
+
+        xs_in = x[in_sec]
+        x0, x1 = float(xs_in.min()), float(xs_in.max())
+        xs = np.linspace(x0, x1 if x1 > x0 else x0 + 1.0, INTERP_N)
+        fig, axes = plt.subplots(4, 1, figsize=(9.0, 9.5), sharex=True, layout="constrained")
+        for k, ax in enumerate(axes):
+            grid = np.stack([interpolate_x(xs_in, field[in_sec, l, k], xs, 1.5 * pixel)
+                             for l in range(nl)])
+            layer_of_z = np.searchsorted(np.asarray(depths0, float),
+                                         np.linspace(0.0, z[-1], 200), side="right")
+            im = ax.imshow(grid[layer_of_z], extent=[0.0, xs[-1] - x0, z[-1], 0.0], aspect="auto",
+                           vmin=limits[k][0], vmax=limits[k][1], cmap=SIGMA_CMAP)
+            for d in depths0:
+                ax.axhline(float(d), color="w", lw=1.0)
+            ax.set_title(WS_NAMES[k], fontsize=9)
+            ax.set_ylabel("depth [m]", fontsize=8)
+            fig.colorbar(im, ax=ax, pad=0.015)
+        axes[-1].set_xlabel("x - x0 [m]")
+        fig.suptitle(f"{scenario_name}: {what} Waxman-Smits parameters, vertical section", fontsize=10)
+        p = os.path.join(out_dir, f"ws_params_xz_{scenario_name}{suffix}.png")
+        fig.savefig(p, dpi=150, bbox_inches="tight")
+        plt.close(fig)
         paths.append(p)
     return paths

@@ -5153,7 +5153,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             probe_x_coords_utm=PROBE_X_COORDS_UTM, probe_y_coords_utm=PROBE_Y_COORDS_UTM,
             probe_depths=PROBE_DEPTHS, output_dir=OUTPUT_DIR, output_model_dir=OUTPUT_MODEL_DIR,
             scenario_name=cfg.name if cfg else "default", window_m=WINDOW_M,
-            theta_limits=theta_limits)
+            theta_limits=theta_limits,
+            gt_dir=getattr(cfg, "ground_truth_dir", None) if cfg is not None else None)
 
         # -----------------------------------------------------------------------
         # STEP 6e — FORWARD-SIMULATE ECa FROM THE OPTIMAL MODEL

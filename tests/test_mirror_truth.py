@@ -124,3 +124,9 @@ def test_resample_layers_other_layer_count(target):
     out = resample_layers(theta, np.array([0.2, 0.4, 0.8]), target)
     assert out.shape == (5, len(target) + 1)
     np.testing.assert_allclose(out, 0.2)
+
+
+def test_epoch_index_of_processed_copy():
+    from mirror_truth import epoch_index_from_fname
+    assert epoch_index_from_fname("a/processed_3_ALENTO_151220.csv") == 3
+    assert epoch_index_from_fname("a/3_ALENTO_151220.csv") == 3

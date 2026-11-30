@@ -58,7 +58,7 @@ def test_write_all_with_truth_and_per_layer_rmse(tmp_path, monkeypatch):
         theta_calc=calc, theta_true=truth, theta_std=calc * 0.1, cv_map=calc * 0.1,
         depths0=DEPTHS, x_transect=x, utm_x=x, utm_y=y, out_dir=str(tmp_path),
         scenario_name="s", window_m=3.0)
-    assert len(paths) == 13 and all((tmp_path / p).is_file() for p in paths)   # 6 XY + 6 XZ + rmse_time
+    assert len(paths) == 26 and all((tmp_path / p).is_file() for p in paths)   # (6 XY + 6 XZ + rmse_time) x 2
     assert "RMSE 2.00" in seen["_error.png"]["row_labels"][2]
     assert "bias +3.00" in seen["_abs_error.png"]["row_labels"][3]
     assert seen[".png"]["vmin"] == seen["_truth.png"]["vmin"]
@@ -68,7 +68,8 @@ def test_real_data_no_truth_and_1d(tmp_path):
     x, y, calc, _ = _field(nt=1)
     paths = lg.write_layer_grids(theta_calc=calc[0], depths0=DEPTHS, x_transect=x,
                                  out_dir=str(tmp_path), scenario_name="s")
-    assert [p.rsplit("/", 1)[1] for p in paths] == ["water_content_xz_s_layers.png"]
+    assert [p.rsplit("/", 1)[1] for p in paths] == ["water_content_xz_s_layers.png",
+                                                   "water_content_xz_s_layers_interp.png"]
 
 
 def test_shape_mismatch_truth_is_skipped(tmp_path):
@@ -77,7 +78,7 @@ def test_shape_mismatch_truth_is_skipped(tmp_path):
     paths = lg.write_layer_grids(theta_calc=calc, theta_true=truth[:2], depths0=DEPTHS,
                                  x_transect=x, out_dir=str(tmp_path), scenario_name="s",
                                  log=log.append)
-    assert len(paths) == 1 and "truth shape" in log[0]
+    assert len(paths) == 2 and "truth shape" in log[0]
 
 
 def test_footprints(tmp_path):
@@ -95,8 +96,26 @@ def test_step6g_writes_and_never_raises(tmp_path):
               probe_depths=[0.15], output_dir=str(tmp_path), output_model_dir=str(tmp_path),
               scenario_name="s", window_m=3.0)
     rep = FakeReporter()
-    assert len(step6_plots.run_step6g_layer_grids(rep, **kw)) == 13
+    np.save(tmp_path / "ws_params.npy", np.tile([0.5, 2.0, 100.0, 100.0], (4, 1)))
+    assert len(step6_plots.run_step6g_layer_grids(rep, **kw)) == 28       # + ws_params xy, xz
     assert rep.ended == ["Step 6g"]
     kw["utm_x"] = x[:-1]
     assert step6_plots.run_step6g_layer_grids(rep, **kw) == []
     assert any("[STEP 6g][WARN]" in line for line in rep.lines)
+
+
+def test_interpolation_keeps_gaps_blank():
+    x, y = np.array([0.0, 1.0, 0.0, 1.0, 10.0]), np.array([0.0, 0.0, 1.0, 1.0, 0.0])
+    grid, _ = lg.interpolate_xy(x, y, np.full(5, 2.0), max_gap=1.0, n=21)
+    assert grid[0, 0] == 2.0 and np.isnan(grid[0, 10])             # x = 5 is 4 m from any point
+    line = lg.interpolate_x([0, 1, 10], [1.0, 3.0, 5.0], np.array([0.5, 5.0]), max_gap=1.0)
+    assert line[0] == 2.0 and np.isnan(line[1])
+
+
+def test_load_ws_params_prefers_localized(tmp_path):
+    assert lg.load_ws_params(str(tmp_path), 5, 3) is None
+    np.save(tmp_path / "ws_params.npy", np.ones((3, 4)))
+    params, fallback = lg.load_ws_params(str(tmp_path), 5, 3)
+    assert params.shape == (5, 3, 4) and fallback is None
+    np.save(tmp_path / "ws_localized_params.npy", np.full((4, 3, 5), 2.0))
+    assert lg.load_ws_params(str(tmp_path), 5, 3)[0][0, 0, 0] == 2.0

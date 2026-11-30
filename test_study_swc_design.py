@@ -82,7 +82,7 @@ def test_k0_is_opt_in():
 def test_k0_one_design_per_truth():
     levels = {**LEVELS, "k": (0, 1)}
     k0 = [d for d in st.build_designs("full", levels) if d.k == 0]
-    assert len(k0) == 2 * 2 * 4                                    # smc x ws x reg, whatever n / dist
+    assert len(k0) == 2 * 3 * 4                                    # smc x ws x reg, whatever n / dist
     assert {d.n for d in k0} == {1} and {d.dist for d in k0} == {"spread"}   # smallest n, first distribution
     assert len({(d.smc, d.ws, d.reg) for d in k0}) == len(k0)
     assert sum(d.k == 1 for d in st.build_designs("full", levels)) == sum(d.k == 1 for d in st.build_designs("full", LEVELS))   # K >= 1 untouched
@@ -91,7 +91,7 @@ def test_k0_one_design_per_truth():
 def test_k0_floor_runs_of_the_plan():
     levels = {**LEVELS, "k": (0,), "n": (5,), "dist": ("spread",), "reg": ("noreg",)}
     names = {d.name for d in st.build_designs("full", levels)}
-    assert len(names) == 4 and all(n.endswith("_spread_n5_free0") for n in names)
+    assert len(names) == 6 and all(n.endswith("_spread_n5_free0") for n in names)
 
 
 def test_k0_scenario_pins_everything(parent, tmp_path):
@@ -384,9 +384,9 @@ def test_k0_only_defaults_to_full_preset(tmp_path):
 
 # ------------------------------------------- WS heterogeneity: lateral vs depth
 def test_ws_cases_are_opt_in():
-    assert st.LEVELS["ws"] == ("homo", "hetero")                  # presets unchanged
+    assert st.LEVELS["ws"] == ("homo", "heterox", "heteroz")       # no mixed case by default
     assert {"heterox", "heteroz"} <= set(st.WS_CHOICES)
-    assert all(d.ws in ("homo", "hetero") for d in st.build_designs("full", LEVELS))
+    assert all(d.ws in ("homo", "heterox", "heteroz") for d in st.build_designs("full", LEVELS))
 
 
 @pytest.mark.parametrize("ws,xy,layers", [("homo", False, False), ("hetero", True, True),
@@ -447,7 +447,7 @@ def test_none_and_all_are_the_legacy_k4_k0():
 
 def test_known_preset():
     ds = st.build_designs("known", LEVELS)
-    assert len(ds) == 10                                       # 5 pins x 2 truths (ws homo / hetero)
+    assert len(ds) == 15                                       # 5 pins x 3 truths (ws homo / heterox / heteroz)
     assert {(d.smc, d.n, d.dist, d.reg) for d in ds} == {("hetero", 5, "spread", "noreg")}
     one = [d for d in ds if d.ws == "homo"]
     assert sorted((d.k, d.pin) for d in one) == [(0, "k"), (2, "am"), (2, "sws"), (3, "sw"), (4, "k")]
@@ -546,9 +546,9 @@ def test_err_name_rejects_garbage(suffix):
     assert st.parse_name(f"swcstudy_smchomo_wshomo_noreg_spread_n5_{suffix}") is None
 
 
-def test_known_preset_with_err_has_34_runs():
+def test_known_preset_with_err_has_51_runs():
     ds = st.build_designs("known", {**LEVELS, "err": (0, -20, -10, 10, 20)})
-    assert len(ds) == 34 == len({d.name for d in ds})          # plan, section 3: 10 + 3 pins x 4 errors x 2 truths
+    assert len(ds) == 51 == len({d.name for d in ds})          # 15 + 3 pins x 4 errors x 3 truths
     assert all(d.pin in st.ERR_PINS for d in ds if d.err)
     assert {d.name for d in st.build_designs("known", LEVELS)} <= {d.name for d in ds}      # --resume reuses them
 

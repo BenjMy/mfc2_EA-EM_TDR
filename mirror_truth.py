@@ -50,7 +50,7 @@ def resample_layers(theta: np.ndarray, truth_depths, target_depths) -> np.ndarra
 
 
 def epoch_index_from_fname(fname: str) -> int | None:
-    m = re.match(r"(\d+)_", os.path.basename(str(fname)))
+    m = re.match(r"(?:processed_)?(\d+)_", os.path.basename(str(fname)))   # the pipeline may pass processed_<name>.csv
     return int(m.group(1)) if m else None
 
 
