@@ -1075,22 +1075,22 @@ def plot_water_content_xy_timelapse(
         survey_labels = [f"t = {i}" for i in range(n_time)]
 
     n_rows = int(np.ceil(n_time / n_cols))
-    fig_w  = 5.5 * n_cols + 1.0
-    fig_h  = 5.0 * n_rows
-    fig    = plt.figure(figsize=(fig_w, fig_h))
-
-    gs = fig.add_gridspec(
-        n_rows, n_cols + 1,
-        width_ratios=[1.0] * n_cols + [0.04],
-        hspace=0.40, wspace=0.25,
-        left=0.08, right=0.96, top=0.91, bottom=0.06,
-    )
-    cbar_ax = fig.add_subplot(gs[:, -1])
-    sc_ref  = None
+    # Compact figure: every panel shares the x and y axes (same extent, ticks and labels only on the outer
+    # panels), the panels are packed tightly (constrained layout) and ONE small colorbar serves all of them.
+    x_span = float(np.ptp(utm_x)) or 1.0
+    y_span = float(np.ptp(utm_y)) or 1.0
+    panel_w = 3.1                                                  # usable width of one panel [in] (colorbar excluded)
+    panel_h = float(np.clip(panel_w * y_span / x_span, 1.2, 4.5)) + 0.45   # equal aspect: height follows the data (+ title / ticks)
+    fig = plt.figure(figsize=(panel_w * n_cols + 1.0, panel_h * n_rows + 0.5), layout="constrained")
+    fig.get_layout_engine().set(w_pad=0.02, h_pad=0.02, wspace=0.01, hspace=0.02)
+    gs = fig.add_gridspec(n_rows, n_cols)
+    axes_list, sc_ref, ax0 = [], None, None
 
     for t in range(n_time):
         row, col = divmod(t, n_cols)
-        ax = fig.add_subplot(gs[row, col])
+        ax = fig.add_subplot(gs[row, col], sharex=ax0, sharey=ax0)
+        ax0 = ax0 or ax
+        axes_list.append(ax)
         show_y = (col == 0)
         show_x = (row == n_rows - 1) or (t >= n_time - n_cols)
 
@@ -1115,16 +1115,16 @@ def plot_water_content_xy_timelapse(
             coverage_hatch_alpha=coverage_hatch_alpha,
             coverage_style=coverage_style, coverage_alpha_min=coverage_alpha_min,
         )
+        if not show_x:
+            ax.tick_params(labelbottom=False)
+        if not show_y:
+            ax.tick_params(labelleft=False)
         sc_ref = sc
 
-    for t in range(n_time, n_rows * n_cols):
-        row, col = divmod(t, n_cols)
-        fig.add_subplot(gs[row, col]).set_visible(False)
-
     if sc_ref is not None:
-        cbar = fig.colorbar(sc_ref, cax=cbar_ax)
-        cbar.set_label("θ (% vol.)", fontsize=9)
-        cbar.ax.tick_params(labelsize=8)
+        cbar = fig.colorbar(sc_ref, ax=axes_list, shrink=0.55, aspect=22, fraction=0.04, pad=0.015)
+        cbar.set_label("θ (% vol.)", fontsize=8)
+        cbar.ax.tick_params(labelsize=7)
 
     legend_elements = []
     if render_mode == "imshow" and show_coverage_hatch:
@@ -1138,12 +1138,10 @@ def plot_water_content_xy_timelapse(
                        markerfacecolor=probe_color, markersize=6, label="Probe")
         )
     if legend_elements:
-        fig.legend(handles=legend_elements, loc="lower center",
-                   ncol=len(legend_elements), fontsize=7, framealpha=0.85,
-                   bbox_to_anchor=(0.5, 0.005))
+        axes_list[0].legend(handles=legend_elements, loc="upper left", fontsize=6, framealpha=0.85,
+                            borderpad=0.3, handletextpad=0.3)
 
-    fig.suptitle(f"Soil Water Content (XY Plan View) — scenario: {scenario_name}",
-                 fontsize=11, y=0.97)
+    fig.suptitle(f"Soil Water Content (XY Plan View) — scenario: {scenario_name}", fontsize=10)
 
     os.makedirs(output_dir, exist_ok=True)
     out_path = os.path.join(output_dir, f"water_content_xy_{scenario_name}{filename_suffix}.png")
