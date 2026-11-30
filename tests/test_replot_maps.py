@@ -77,3 +77,10 @@ def test_stage_full_is_alias_of_none_and_help_renders(capsys):
     assert hc.parse_args(ap, ["--stage", "map", "--plot-map"]).plot_map is True
     text = ap.format_help()
     assert "STAGES (--stage)" in text and "WHICH SCRIPT FOR WHICH QUESTION" in text
+
+
+def test_replot_layer_grids_without_truth(tmp_path):
+    run = _fake_run(str(tmp_path), 1, "scn", nt=2, nl=3)
+    out = rm.replot_layer_grids(run, "scn", [0.2, 0.5], window_m=3.0)
+    assert len(out) == 2 and all(os.path.getsize(p) > 0 for p in out)     # theta: XY + XZ
+    assert all(os.path.dirname(p) == os.path.join(run, "replot") for p in out)

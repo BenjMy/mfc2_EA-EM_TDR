@@ -34,7 +34,7 @@ def _z_bounds(depths0) -> np.ndarray:
 
 def resample_layers(theta: np.ndarray, truth_depths, target_depths) -> np.ndarray:
     """Thickness-weighted average of piece-wise constant layers ``theta[..., l]`` onto the target layers."""
-    if np.allclose(truth_depths, target_depths):
+    if np.shape(truth_depths) == np.shape(target_depths) and np.allclose(truth_depths, target_depths):
         return theta
     zt = _z_bounds(truth_depths)
     zp = _z_bounds(target_depths)

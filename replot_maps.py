@@ -37,24 +37,34 @@ def latest_map_run(output_dir: str, scenario: str) -> str | None:
     return max(cands, key=key) if cands else None
 
 
-def epoch_labels(em_dir: str | None, n_time: int) -> list[str] | None:
-    """Survey dates (YYYY-MM-DD) of the EM files, ordered as the pipeline orders its epochs
-    (data_real.prepare_real_dataset: ``*.csv`` with a DDMMYY token, sorted by date).
-    None when the folder is unknown or its dated-file count differs from ``n_time``."""
+def _dated(em_dir: str | None) -> list:
+    """(date, path) of the ``*.csv`` with a DDMMYY token, sorted by date, as the pipeline
+    orders its epochs (data_real.prepare_real_dataset)."""
     import datetime as dt
     if not em_dir or not os.path.isdir(em_dir):
-        return None
-    dates = []
-    for f in glob.glob(os.path.join(em_dir, "*.csv")):
+        return []
+    out = []
+    for f in sorted(glob.glob(os.path.join(em_dir, "*.csv"))):
         m = re.search(r"(?:^|\D)(\d{6})(?:\D|$)", os.path.basename(f))
         if m:
             try:
-                dates.append(dt.datetime.strptime(m.group(1), "%d%m%y"))
+                out.append((dt.datetime.strptime(m.group(1), "%d%m%y"), f))
             except ValueError:
                 pass
-    if len(dates) != n_time:
+    return sorted(out, key=lambda e: e[0])
+
+
+def dated_em_files(em_dir: str | None) -> list[str]:
+    return [f for _, f in _dated(em_dir)]
+
+
+def epoch_labels(em_dir: str | None, n_time: int) -> list[str] | None:
+    """Survey dates (YYYY-MM-DD) of the EM files. None when the folder is unknown or its
+    dated-file count differs from ``n_time``."""
+    dates = [d for d, _ in _dated(em_dir)]
+    if not dates or len(dates) != n_time:
         return None
-    return [d.strftime("%Y-%m-%d") for d in sorted(dates)]
+    return [d.strftime("%Y-%m-%d") for d in dates]
 
 
 def load_probe_xy(coord_file: str | None) -> tuple[np.ndarray, np.ndarray] | None:
@@ -114,6 +124,49 @@ def replot_map_run(run_dir: str, scenario: str, window_m: float | None = None,
                                         filename_suffix="_imshow_binned")
         written.append(os.path.join(out_dir, f"water_content_xy_{scenario}_imshow_binned.png"))
     return written
+
+
+def replot_layer_grids(run_dir: str, scenario: str, depths0, window_m: float | None = None,
+                       theta_limits: str = "zero_p98", em_dir: str | None = None,
+                       coord_file: str | None = None, gt_dir: str | None = None) -> list[str]:
+    """Layer x survey grids (plots/layer_grids.py) of one map run, from ``maps.nc``.
+
+    ``gt_dir`` (synthetic mirror: ``ground_truth_dir``) adds the truth and error maps; it needs
+    ``em_dir`` to know which survey each epoch is. The Step 5 CV is not stored in ``maps.nc``,
+    so there is no ``_cv`` figure here.
+    """
+    from plots import layer_grids as lgrid          # lazy: the plain XY replot does not need it
+
+    ds = mx.load_maps(os.path.join(run_dir, "output_model", "maps.nc"))
+    if ds is None:
+        raise FileNotFoundError(f"no readable maps.nc under {run_dir}/output_model")
+    theta = np.asarray(ds["theta"].values, dtype=float)
+    x, y = np.asarray(ds["x"].values, float), np.asarray(ds["y"].values, float)
+    two_d = np.unique(y).size > 1
+    fnames = dated_em_files(em_dir)
+    if len(fnames) != theta.shape[0]:
+        fnames = []
+    truth = None
+    if gt_dir:
+        try:
+            if not fnames:
+                raise ValueError(f"the dated survey files in {em_dir!r} do not match the "
+                                 f"{theta.shape[0]} epochs of the run")
+            from mirror_truth import build_theta_truth
+            truth = build_theta_truth(gt_dir, fnames, x, y, depths0)
+        except (ImportError, OSError, ValueError) as exc:
+            print(f"[plot-map] WARNING: no truth / error maps: {exc}")
+    probes = load_probe_xy(coord_file)
+    stations = np.column_stack(probes) if probes is not None else None
+    return lgrid.write_layer_grids(
+        theta_calc=theta, theta_true=truth,
+        theta_std=ds["theta_std_total"].values if "theta_std_total" in ds else None,
+        depths0=depths0, x_transect=x, utm_x=x if two_d else None, utm_y=y if two_d else None,
+        out_dir=os.path.join(run_dir, "replot"), scenario_name=scenario,
+        survey_labels=epoch_labels(em_dir, theta.shape[0]),
+        stations_utm=stations if two_d else None,
+        footprints=lgrid.survey_footprints(fnames) if fnames else None,
+        window_m=window_m, theta_limits=theta_limits)
 
 
 def main(argv: list[str] | None = None) -> int:

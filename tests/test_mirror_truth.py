@@ -115,3 +115,12 @@ def test_mirror_truth_triggers_truth_and_error_maps_with_real_data_source(monkey
 def test_real_data_without_truth_still_skips(monkeypatch):
     rec, _ = _run_step6(monkeypatch, "real", None)
     assert rec == {"truth": 0, "err": 0}
+
+
+@pytest.mark.parametrize("target", [[0.225, 0.6], [0.3]])
+def test_resample_layers_other_layer_count(target):
+    from mirror_truth import resample_layers
+    theta = np.full((5, 4), 0.2)                       # truth: 3 interfaces, 4 layers
+    out = resample_layers(theta, np.array([0.2, 0.4, 0.8]), target)
+    assert out.shape == (5, len(target) + 1)
+    np.testing.assert_allclose(out, 0.2)
