@@ -2041,6 +2041,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         "tdr_noise_std":      f"{TDR_NOISE_STD*100:.1f}% vol",
         "realization_index":  REALIZATION_INDEX,
         "fixed_depths":       FIXED_DEPTHS,
+        "beta (lateral smoothing)": str(PARAM_GRID.get("beta", [0.0])),
         "gamma":              str(PARAM_GRID.get("gamma", [GAMMA])),
         "num_swc_positions":  getattr(cfg, "num_swc_positions", 4) if cfg is not None else 4,
         "swc_depths":         (
@@ -4891,7 +4892,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 f"localized bandwidth={WS_LOCALIZED_BANDWIDTH!r}. Next: "
                 f"--stage map --calibration '{OUTPUT_DIR}'")
             reporter.args_table("Stage calibrate — members handed to the map stage", {
-                f"rank {m['rank']}": (f"alpha={m['alpha']:.4g}  {m['forwardModel']}  {m['method']}  "
+                f"rank {m['rank']}": (f"alpha={m['alpha']:.4g}  beta={m['beta']:.4g}  gamma={m['gamma']:.4g}  "
+                                      f"{m['forwardModel']}  {m['method']}  "
                                       f"start={m['conds0']}  RMSE={m['rmse']:.5f}")
                 for m in _calib_record["members"]
             })
