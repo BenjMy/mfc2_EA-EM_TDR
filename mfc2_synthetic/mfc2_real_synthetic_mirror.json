@@ -11,7 +11,9 @@
     "time_tolerance_days": 3.0,
     "realization_index": 0,
     "depths0": [
-      0.225
+      0.3,
+      0.6,
+      1.0
     ],
     "ws_fixed_params": {
       "a": true,
@@ -28,10 +30,11 @@
     "fixed_depths": true,
     "param_grid": {
       "method": [
-        "MCMC"
+        "L-BFGS-B"
       ],
       "forwardModel": [
-        "CS"
+        "CS",
+        "FSlin"
       ]
     },
     "alpha_range_log": [
@@ -40,6 +43,14 @@
       9
     ],
     "cond_ranges": [
+      [
+        0.01,
+        300.0
+      ],
+      [
+        0.01,
+        300.0
+      ],
       [
         0.01,
         300.0
