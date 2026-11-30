@@ -172,7 +172,8 @@ def add_em_arg(ap: argparse.ArgumentParser, *, multiple: bool = False, default: 
         ap.add_argument("--em-method", choices=allowed, default=default, help=help_)
 
 
-DEFAULT_BETA_SWEEP = [0.0, 0.1, 0.5]
+#DEFAULT_BETA_SWEEP = [0.0, 0.1, 0.5]
+DEFAULT_BETA_SWEEP = [0.0]
 """Lateral-smoothing (beta) values every run sweeps unless the user or the scenario says otherwise.
 
 With L-BFGS-B (deterministic) the members of the ensemble otherwise differ only by alpha / forward model / start

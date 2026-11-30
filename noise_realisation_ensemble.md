@@ -259,3 +259,60 @@ Added 2026-11-30. Open items, not done.
     `synthetic_time_lapse_*.npy`, which the mirror does not write).
   - Limit: `--stage calibrate` stops before Step 6, so MAE / RMSE maps exist only for `map` (or a full) run; with `calibrate`
     the grid is the probe points only.
+
+
+
+Ran a command
+bash
+
+cd /home/claude/mfc2_EA-EM_TDR && python - <<'EOF'
+p='noise_realisation_ensemble.md'
+s=open(p).read()
+s=s.rstrip("\n")+'''
+
+- [ ] **Layer-by-layer, time-by-time maps in the `truth_xy` / `truth_xz` style (calculated theta, truth, MAE, RMSE).**
+  Added 2026-11-30. Not done. Wanted: a new figure family that looks like `truth_xy.png` / `truth_xz.png` instead of
+  `water_content_xy_<scenario>.png`, for the calculated SMC and for the error maps.
+  Today:
+  - `water_content_xy_<scenario>.png` (`plot_water_content_xy_timelapse`, `plot_water_content.py` l.1067) shows ONE
+    panel per survey date with theta **averaged over all layers** (`theta_calc.mean(axis=2)`, title "mean over layers").
+  - `water_content_xy_<scenario>_mae.png` / `_rmse.png` (`plot_water_content_xy_mae_rmse`, l.3547-3551) also collapse the
+    layers (`nanmean(..., axis=-1)`), so a deep-layer error is hidden by a good surface layer. The XZ versions keep the depth axis but not
+    the horizontal map.
+  - `truth_xy.png` (`plots/synthetic_truth.fig_xy`) is laid out **rows = layers, columns = surveys**, one shared theta
+    colour scale, TDR stations and EM footprint overlaid. `truth_xz.png` does the same for the vertical section.
+  To do:
+  1. New function (e.g. `plot_xy_layer_time_grid(field, utm_x, utm_y, depths0, survey_labels, ...)` in `plots/`, same
+     panel style and colour map as `fig_xy`) taking any `(n_time, n_pts, n_layers)` array and drawing rows = layers
+     (labels from `layer_labels(depths0)`), columns = surveys; one colour bar per figure, limits shared across all panels
+     (`--theta-limits percentile` logic) so layers and dates are comparable; TDR stations (triangles) on every panel and the
+     EM footprint of each survey (dashed) when known.
+  2. Use it for four fields from the same call: calculated theta (`selected_output.theta_calc`), truth theta
+     (`theta_true_realization`, the mirror/synthetic truth), **signed error** (calc - truth, diverging map centred on 0,
+     which also shows the wet/dry bias that MAE/RMSE hide) and the **absolute error / squared error**. Note on RMSE: a
+     per-cell RMSE of ONE realisation is |error|, so the "RMSE map" per layer and per time is the same as the MAE map; make
+     the figure `|error|` and put the pooled RMSE / MAE of each layer (and of each survey) in the panel title or in a row/column
+     margin ("RMSE layer 2 = x", "RMSE survey 3 = y"). Per-cell RMSE is only meaningful over several realisations
+     (noise ensemble, section 3) or over time per layer; offer that as a second variant (RMSE over time, one map per layer).
+  3. Same for the XZ section: rows = surveys or layers, as `truth_xz.png` (the existing `plot_water_content_xz_mae_rmse`
+     already has the depth axis; only the layout and the per-panel numbers are missing).
+  4. Also produce the uncertainty fields in this layout (CV map from Step 5, `theta_std_total.npy` from Step 6f) so the
+     calculated theta, error and CV of the same layer/survey can be read side by side; the calibration plot of section 4.5
+     (CV vs actual |error|) can use the same arrays.
+  5. Wire it into `steps/step6_plots.run_step6_water_content` (calculated field always; truth and error panels when
+     `theta_true_realization is not None`, i.e. synthetic runs and the mirror), keep the old mean-over-layers figures
+     (other scripts and `compare_scenarios.py` read them), file names `water_content_xy_<scenario>_layers.png`,
+     `..._layers_truth.png`, `..._layers_error.png`, `..._layers_abs_error.png`. Gate on size: n_layers x n_time panels
+     (4 x 7 = 28 for the mirror) at ~3.6 x 3.1 in each, so use `imshow` and one `savefig`, not per-panel colour bars.
+  6. Test with a fake `(n_time, n_pts, n_layers)` field: figure has n_layers x n_time panels, the shared limits are
+     identical on every panel, titles carry the per-layer RMSE, NaN cells (unmatched reference-grid points) stay blank.
+'''
+open(p,'w').write(s+"\n")
+EOF
+git add -A && git -c user.name="Claude" -c user.email="noreply@anthropic.com" commit -q -m "to-do: layer-by-layer / time-by-time theta and error maps in truth_xy style" && git format-patch -3 --stdout > /mnt/user-data/outputs/mirror_truth_and_beta_sweep.patch && tail -5 noise_realisation_ensemble.md | cut -c1-100
+Output
+
+     `..._layers_truth.png`, `..._layers_error.png`, `..._layers_abs_error.png`. Gate on size: n_lay
+     (4 x 7 = 28 for the mirror) at ~3.6 x 3.1 in each, so use `imshow` and one `savefig`, not per-p
+  6. Test with a fake `(n_time, n_pts, n_layers)` field: figure has n_layers x n_time panels, the sh
+     identical on every panel, titles carry the per-layer RMSE, NaN cells (unmatched reference-grid 
