@@ -169,6 +169,65 @@ def seasonal_offset(iso_date: str) -> float:
     return 0.10 * np.cos(2 * np.pi * (doy - peak_doy) / 365.25)
 
 
+# ---------------------------------------------------------------------------
+# Localized SMC anomaly (wet blob) with a per-epoch contrast
+# ---------------------------------------------------------------------------
+# theta += ANOMALY_AMP * time_factor(date) * mask(x, y) * ANOMALY_DEPTH_DECAY**layer
+# * mask: 2-D Gaussian (1 at the centre, ~0 beyond ~2.5 sigma), placed in the grid footprint
+#   common to the dense epochs, so every station / EM point can see it.
+# * time_factor = 1 + ANOMALY_TIME_MOD * wetness(date), wetness in [-1, 1] (seasonal cosine): the
+#   contrast inside / outside the blob changes from epoch to epoch (large in the wet epochs,
+#   small in the dry ones), which is what a time-lapse calibration has to follow.
+# Default ANOMALY_AMP = 0 keeps the legacy truth bit-identical; the CLI switches it on
+# (--smc-anomaly, default 0.12 m3/m3).  The WS 'anomaly' truth mode reuses the same mask.
+ANOMALY_AMP = 0.0
+ANOMALY_TIME_MOD = 0.5
+ANOMALY_DEPTH_DECAY = 0.75
+ANOMALY_CENTER_FRAC = (0.55, 0.50)     # position inside the common grid footprint (x, y fractions)
+ANOMALY_SIGMA_M = 40.0                 # Gaussian sigma [m]
+
+
+def configure_smc_anomaly(amp: float, *, time_mod: float = 0.5, sigma_m: float = 40.0,
+                          center_frac: tuple[float, float] = (0.55, 0.50),
+                          depth_decay: float = 0.75) -> None:
+    """Set the localized SMC anomaly (``amp`` = 0 switches it off). Call before generating anything."""
+    global ANOMALY_AMP, ANOMALY_TIME_MOD, ANOMALY_SIGMA_M, ANOMALY_CENTER_FRAC, ANOMALY_DEPTH_DECAY
+    if amp < 0 or sigma_m <= 0 or not 0.0 <= time_mod < 1.0:
+        raise ValueError("need amp >= 0, sigma_m > 0 and 0 <= time_mod < 1")
+    ANOMALY_AMP, ANOMALY_TIME_MOD, ANOMALY_SIGMA_M = float(amp), float(time_mod), float(sigma_m)
+    ANOMALY_CENTER_FRAC, ANOMALY_DEPTH_DECAY = tuple(center_frac), float(depth_decay)
+
+
+def anomaly_center() -> tuple[float, float]:
+    """(x, y) [UTM m] of the anomaly centre."""
+    x0, x1, y0, y1 = grid_footprint()
+    return (x0 + ANOMALY_CENTER_FRAC[0] * (x1 - x0), y0 + ANOMALY_CENTER_FRAC[1] * (y1 - y0))
+
+
+def anomaly_mask(x, y) -> np.ndarray:
+    """Gaussian blob in [0, 1] (1 at the centre) -- shared by the SMC anomaly and the WS 'anomaly' truth."""
+    cx, cy = anomaly_center()
+    r2 = (np.asarray(x, dtype=float) - cx) ** 2 + (np.asarray(y, dtype=float) - cy) ** 2
+    return np.exp(-0.5 * r2 / ANOMALY_SIGMA_M ** 2)
+
+
+def wetness(iso_date: str) -> float:
+    """Seasonal wetness in [-1, 1] (+1 = wettest, mid-January)."""
+    return float(seasonal_offset(iso_date) / 0.10)
+
+
+def anomaly_time_factor(iso_date: str) -> float:
+    return 1.0 + ANOMALY_TIME_MOD * wetness(iso_date)
+
+
+def anomaly_offset(x, y, layer_idx: int, iso_date: str) -> np.ndarray:
+    """theta offset [m3/m3] of the anomaly (zeros when ANOMALY_AMP = 0)."""
+    if ANOMALY_AMP == 0.0:
+        return np.zeros(np.shape(x))
+    return (ANOMALY_AMP * anomaly_time_factor(iso_date) * ANOMALY_DEPTH_DECAY ** layer_idx
+            * anomaly_mask(x, y))
+
+
 def theta_truth_deterministic(x, y, layer_idx: int, iso_date: str) -> np.ndarray:
     """Noise-free ground-truth volumetric water content at given (x, y),
     one layer, one date. Depth trend: modestly wetter with depth (z_frac
@@ -183,6 +242,7 @@ def theta_truth_deterministic(x, y, layer_idx: int, iso_date: str) -> np.ndarray
         + spatial_amp * spatial_field(x, y)
         + depth_amp * z_frac
         + seasonal_offset(iso_date)
+        + anomaly_offset(x, y, layer_idx, iso_date)
     )
     return np.clip(theta, THETA_MIN, THETA_MAX)
 
@@ -202,38 +262,63 @@ def theta_truth(x, y, layer_idx: int, iso_date: str, rng: np.random.Generator,
 # How the Waxman-Smits TRUTH varies. "constant" (default) = one value everywhere.
 # Only sigma_s varies (a, m, sigma_w stay at their constants): it is the parameter the
 # real calibration frees (K = 1) and that to-do items B-E want to resolve in space.
-WS_TRUTH_MODES = ("constant", "per_horizon", "gradient", "zones")
+WS_TRUTH_MODES = ("constant", "per_horizon", "gradient", "zones", "anomaly")
 WS_TRUTH_MODE = "constant"
+WS_VARY = ("sigma_s",)            # which WS parameters follow the mode (sigma_s and/or sigma_w)
+WS_VARY_CHOICES = ("sigma_s", "sigma_w")
 
 
-def configure_ws_truth(mode: str) -> None:
+def configure_ws_truth(mode: str, vary: tuple[str, ...] | list[str] = ("sigma_s",)) -> None:
     """Choose how the sigma_s truth varies: constant | per_horizon | gradient | zones.
 
     * per_horizon : sigma_s = WS_SIGMA_S * (1 + 0.5 * layer_index)   (100, 150, 200, ...)
     * gradient    : sigma_s = WS_SIGMA_S * (0.5 + xn), xn in [0, 1] west -> east (50 -> 150)
     * zones       : two zones split at xn = 0.5 (50 west, 150 east), sharp boundary
+    * anomaly     : same Gaussian blob as the SMC anomaly (anomaly_mask): factor 0.5 outside -> 1.5 at the centre
+                    (a smooth gradient, same 50 -> 150 range as 'gradient'); layer independent
+
+    ``vary``: which WS parameters follow the mode: sigma_s (default) and/or sigma_w. For sigma_w the
+    factor is compressed to 0.7 -> 1.3 of the constant (factor_w = 1 + 0.6 * (factor_s - 1)).
+    a and m stay constant (they are pinned in the scenario; letting them vary would just bias the fit).
     """
-    global WS_TRUTH_MODE
+    global WS_TRUTH_MODE, WS_VARY
     if mode not in WS_TRUTH_MODES:
         raise ValueError(f"ws truth mode must be one of {WS_TRUTH_MODES}, got {mode!r}")
-    WS_TRUTH_MODE = mode
+    vary = tuple(vary)
+    if not vary or any(v not in WS_VARY_CHOICES for v in vary):
+        raise ValueError(f"ws vary must be a non-empty subset of {WS_VARY_CHOICES}, got {vary!r}")
+    WS_TRUTH_MODE, WS_VARY = mode, vary
 
 
-def ws_sigma_s_truth(x, y, layer_idx) -> np.ndarray:
-    """Truth sigma_s [mS/m] at (x, y) for ``layer_idx`` (all broadcast together)."""
+def _ws_factor(x, y, layer_idx) -> np.ndarray:
+    """Multiplicative factor (broadcast of x, y, layer) of the WS truth mode relative to the constant."""
     x = np.asarray(x, dtype=float)
     layer = np.asarray(layer_idx, dtype=float)
     shape = np.broadcast(x, np.asarray(y, dtype=float), layer).shape
     xn = np.clip((x - _X0) / (_X1 - _X0), 0.0, 1.0)
     if WS_TRUTH_MODE == "per_horizon":
-        out = WS_SIGMA_S * (1.0 + 0.5 * layer)
+        out = 1.0 + 0.5 * layer
     elif WS_TRUTH_MODE == "gradient":
-        out = WS_SIGMA_S * (0.5 + xn)
+        out = 0.5 + xn
     elif WS_TRUTH_MODE == "zones":
-        out = WS_SIGMA_S * np.where(xn < 0.5, 0.5, 1.5)
+        out = np.where(xn < 0.5, 0.5, 1.5)
+    elif WS_TRUTH_MODE == "anomaly":
+        out = 0.5 + anomaly_mask(x, y)
     else:
-        out = WS_SIGMA_S
+        out = 1.0
     return np.broadcast_to(np.asarray(out, dtype=float), shape).copy()
+
+
+def ws_sigma_s_truth(x, y, layer_idx) -> np.ndarray:
+    """Truth sigma_s [mS/m] at (x, y) for ``layer_idx`` (all broadcast together)."""
+    f = _ws_factor(x, y, layer_idx)
+    return WS_SIGMA_S * (f if "sigma_s" in WS_VARY else np.ones_like(f))
+
+
+def ws_sigma_w_truth(x, y, layer_idx) -> np.ndarray:
+    """Truth sigma_w [mS/m]: constant unless 'sigma_w' is in WS_VARY (then factor 1 + 0.6 * (f - 1))."""
+    f = _ws_factor(x, y, layer_idx)
+    return WS_SIGMA_W * ((1.0 + 0.6 * (f - 1.0)) if "sigma_w" in WS_VARY else np.ones_like(f))
 
 
 def forward_waxman_smits(theta: np.ndarray, x=None, y=None) -> np.ndarray:
@@ -268,9 +353,8 @@ def forward_waxman_smits(theta: np.ndarray, x=None, y=None) -> np.ndarray:
     if x is None or WS_TRUTH_MODE == "constant":
         return (theta_c ** WS_M / WS_A) * (WS_SIGMA_W + WS_SIGMA_S)
     # theta: (n_points, n_layers); x, y: (n_points,). sigma_s varies with x / layer.
-    sigma_s = ws_sigma_s_truth(np.asarray(x)[:, None], np.asarray(y)[:, None],
-                               np.arange(theta_c.shape[-1])[None, :])
-    return (theta_c ** WS_M / WS_A) * (WS_SIGMA_W + sigma_s)
+    xx, yy, ll = np.asarray(x)[:, None], np.asarray(y)[:, None], np.arange(theta_c.shape[-1])[None, :]
+    return (theta_c ** WS_M / WS_A) * (ws_sigma_w_truth(xx, yy, ll) + ws_sigma_s_truth(xx, yy, ll))
 
 
 # ---------------------------------------------------------------------------
@@ -312,9 +396,74 @@ def default_grid_spacing(max_points: int) -> float:
     return float(np.sqrt((x1 - x0) * (y1 - y0) / max(int(max_points), 4)))
 
 
+DEFAULT_EPOCHS = (1, 4, 6, 7)   # Aug-20 (dry), Feb-21 (wet), Aug-21 (dry), Dec-21 (wet): max seasonal contrast, none degraded
+
+
+def select_epochs(indices=None) -> list[tuple]:
+    """Rows of REAL_EM_EPOCHS with raw_index in ``indices`` (None = all seven), in chronological order."""
+    if indices is None:
+        return list(REAL_EM_EPOCHS)
+    known = {e[0]: e for e in REAL_EM_EPOCHS}
+    bad = [i for i in indices if i not in known]
+    if bad or not indices:
+        raise ValueError(f"epochs must be a non-empty subset of {sorted(known)}, got {list(indices)!r}")
+    return [known[i] for i in sorted(set(indices))]
+
+
+def grid_nodes(max_points: int, grid_spacing: float | None = None):
+    """(x, y, spacing) of the regular EM grid ``generate_em_surveys(layout='grid')`` uses."""
+    spacing = float(grid_spacing) if grid_spacing else default_grid_spacing(max_points)
+    gx, gy = regular_grid(*grid_footprint(), spacing)
+    return gx, gy, spacing
+
+
+def snap_stations_to_grid(coord_csv: str, gx, gy) -> int:
+    """Move every station of ``coord_csv`` (``Pos;x;y``) onto its nearest grid node; returns how many moved.
+
+    Only for STAND-IN stations: with a coarse grid the probe match (window_m, 3 m) would otherwise miss
+    most stations. Two stations never share a node (the second takes the next free nearest one).
+    """
+    df = pd.read_csv(coord_csv, delimiter=";", comment="[")
+    df.columns = df.columns.str.strip()
+    free = np.ones(len(gx), dtype=bool)
+    moved = 0
+    for i in df.index:
+        d = np.hypot(gx - float(df.at[i, "x"]), gy - float(df.at[i, "y"]))
+        d[~free] = np.inf
+        k = int(np.argmin(d))
+        free[k] = False
+        moved += int(d[k] > 1e-6)
+        df.at[i, "x"], df.at[i, "y"] = round(float(gx[k]), 2), round(float(gy[k]), 2)
+    df.to_csv(coord_csv, sep=";", index=False)
+    return moved
+
+
+def unmatched_stations(coord_csv: str, gx, gy, window_m: float = 3.0) -> list[str]:
+    """Stations with no EM grid node within ``window_m`` (they would be skipped by the probe match)."""
+    df = pd.read_csv(coord_csv, delimiter=";", comment="[")
+    df.columns = df.columns.str.strip()
+    return [str(r["Pos"]).strip() for _, r in df.iterrows()
+            if np.hypot(gx - float(r["x"]), gy - float(r["y"])).min() > window_m]
+
+
+def _clean_previous_epochs(em_dir: str, gt_dir: str) -> None:
+    """Delete epoch files of an earlier generation (other epoch list / grid) and the pipeline's prefilter
+    caches of the EM folder, so the pipeline never mixes old and new epochs."""
+    import glob
+    import shutil
+    stale = glob.glob(os.path.join(em_dir, "*_ALENTO_*.csv")) + glob.glob(os.path.join(gt_dir, "em_epoch*.npy"))
+    for f in stale:
+        os.remove(f)
+    for d in ("_emagpy_ready", "_ini_model_tmp"):
+        shutil.rmtree(os.path.join(em_dir, d), ignore_errors=True)
+    if stale:
+        print(f"[EM] removed {len(stale)} stale files of a previous generation (and the EM prefilter caches)")
+
+
 def generate_em_surveys(outdir: str, scale: float, max_points: int,
                          eca_noise_level: float, seed: int,
-                         layout: str = "random", grid_spacing: float | None = None) -> list[dict]:
+                         layout: str = "random", grid_spacing: float | None = None,
+                         epochs=None) -> list[dict]:
     """Write the synthetic EM epochs.
 
     layout "random" (default, legacy): uniform random points per epoch, count and footprint of the real epoch
@@ -326,16 +475,16 @@ def generate_em_surveys(outdir: str, scale: float, max_points: int,
     if layout not in LAYOUTS:
         raise ValueError(f"unknown layout {layout!r}; choose from {LAYOUTS}")
     if layout == "grid":
-        spacing = float(grid_spacing) if grid_spacing else default_grid_spacing(max_points)
-        grid_x, grid_y = regular_grid(*grid_footprint(), spacing)
+        grid_x, grid_y, spacing = grid_nodes(max_points, grid_spacing)
         print(f"[EM] regular grid: {len(grid_x)} points, spacing {spacing:.2f} m, identical in every epoch")
     em_dir = os.path.join(outdir, "EMI_MFC2_synthetic")
     gt_dir = os.path.join(outdir, "ground_truth")
     os.makedirs(em_dir, exist_ok=True)
     os.makedirs(gt_dir, exist_ok=True)
+    _clean_previous_epochs(em_dir, gt_dir)
     records = []
 
-    for raw_idx, ddmmyy, iso_date, n_real, x0, x1, y0, y1, z0, z1 in REAL_EM_EPOCHS:
+    for raw_idx, ddmmyy, iso_date, n_real, x0, x1, y0, y1, z0, z1 in select_epochs(epochs):
         rng = np.random.default_rng(seed + raw_idx)
         if layout == "grid":
             x, y = grid_x.copy(), grid_y.copy()
@@ -362,6 +511,8 @@ def generate_em_surveys(outdir: str, scale: float, max_points: int,
         np.save(os.path.join(gt_dir, f"{gt_stem}_depths.npy"), np.array(DEPTHS0))
         np.save(os.path.join(gt_dir, f"{gt_stem}_ws_sigma_s.npy"),
                 ws_sigma_s_truth(x[:, None], y[:, None], np.arange(N_LAYERS)[None, :]))
+        np.save(os.path.join(gt_dir, f"{gt_stem}_ws_sigma_w.npy"),
+                ws_sigma_w_truth(x[:, None], y[:, None], np.arange(N_LAYERS)[None, :]))
 
         # theta per layer -> EC per layer -> forward EM per point.
         theta_layers = np.stack(
@@ -524,6 +675,8 @@ def generate_tdr_stations(outdir: str, coord_csv: str, start_date: str,
         np.save(os.path.join(gt_dir, f"tdr_unit{unit_num:02d}_theta30.npy"), theta30_det)
         np.save(os.path.join(gt_dir, f"tdr_unit{unit_num:02d}_ws_sigma_s.npy"),
                 ws_sigma_s_truth(x, y, np.arange(N_LAYERS)))
+        np.save(os.path.join(gt_dir, f"tdr_unit{unit_num:02d}_ws_sigma_w.npy"),
+                ws_sigma_w_truth(x, y, np.arange(N_LAYERS)))
 
         df = pd.DataFrame({
             "Year": dates.year, "Month": dates.month, "Day": dates.day,
@@ -555,11 +708,11 @@ def write_scenario_json(outdir: str, em_dir: str, tdr_dir: str, coord_file: str,
     scenario = {
         "mfc2_real_synthetic_mirror": {
             "description": (
-                "Synthetic twin of the real MFC2 deployment: real EM survey "
-                "dates/point-count asymmetry (incl. the degraded 15/12/2020 "
-                "epoch) and real 24-station TDR coordinates at 15/30 cm, "
+                "Synthetic twin of the real MFC2 deployment: a subset of the real EM "
+                "survey dates (default Aug-20, Feb-21, Aug-21, Dec-21), a regular EM "
+                "grid identical in every epoch and TDR stations at 15/30 cm, "
                 "with known ground truth for scoring. "
-                f"Waxman-Smits sigma_s truth: {WS_TRUTH_MODE}."
+                f"Waxman-Smits truth: {WS_TRUTH_MODE} ({'+'.join(WS_VARY)}); SMC anomaly amp {ANOMALY_AMP:g}."
             ),
             "output_dir": OUTPUT_ROOT + "/mfc2_real_synthetic_mirror",
             "data_source": "real",
@@ -613,6 +766,10 @@ def main():
                      help="Fraction of the REAL per-epoch point count to simulate "
                           "(default 0.01 -- fast smoke-test scale; use up to 1.0 "
                           "for a full-resolution run in a real compute environment).")
+    ap.add_argument("--epochs", nargs="+", type=int, default=list(DEFAULT_EPOCHS), metavar="N",
+                     help="Raw indices (1-7) of the EM epochs to generate (default 1 4 6 7 = Aug-20 dry, Feb-21 wet, "
+                          "Aug-21 dry, Dec-21 wet; 3 is the degraded epoch). 'all' epochs: --epochs 1 2 3 4 5 6 7. "
+                          "The TDR record runs from the first to the last selected date.")
     ap.add_argument("--max-points", type=int, default=150,
                      help="Hard cap on points per EM epoch regardless of --scale "
                           "(keeps the smoke test fast).")
@@ -620,10 +777,14 @@ def main():
                      help="EM sampling layout: grid (default: the same regular grid in every epoch over the footprint "
                           "common to the non-degraded epochs; see --grid-spacing) or random (legacy: random points, "
                           "count and footprint differ per epoch).")
-    ap.add_argument("--grid-spacing", type=float, default=6.0, metavar="M",
-                     help="--layout grid: spacing [m] in x and y (default 6; 0 = about --max-points points). The probe "
-                          "match uses window_m (3 m in the scenario): a station finds an EM point only within that "
-                          "distance, so a coarse grid leaves probes unmatched.")
+    ap.add_argument("--grid-spacing", type=float, default=12.0, metavar="M",
+                     help="--layout grid: spacing [m] in x and y (default 12 = about 380 points per epoch instead of "
+                          "~1470 at 6 m; 0 = about --max-points points). The probe match uses window_m (3 m in the "
+                          "scenario): a station finds an EM point only within that distance. Stand-in stations are "
+                          "therefore snapped onto grid nodes (see --no-snap-stations); real --coord-csv stations are "
+                          "never moved (a warning lists those left without an EM point).")
+    ap.add_argument("--no-snap-stations", action="store_true",
+                     help="keep the stand-in stations where they are instead of snapping them onto EM grid nodes")
     ap.add_argument("--eca-noise", type=float, default=0.03)
     ap.add_argument("--tdr-noise-std", type=float, default=0.015)
     ap.add_argument("--tdr-freq-days", type=int, default=1,
@@ -637,15 +798,29 @@ def main():
                           f"(default {DEPTHS0}; use '--depths0 0.225' for the simple 2-layer "
                           "design that matches the 15/30 cm TDR depths).")
     ap.add_argument("--ws-truth", choices=WS_TRUTH_MODES, default="constant",
-                     help="How the sigma_s truth varies: constant (default), per_horizon, "
-                          "gradient (west->east) or zones (two zones). See configure_ws_truth.")
+                     help="How the WS truth varies: constant (default), per_horizon, gradient (west->east), "
+                          "zones (two zones) or anomaly (smooth gradient with the SAME Gaussian blob as the SMC "
+                          "anomaly: 50 -> 150 mS/m for sigma_s). See configure_ws_truth.")
+    ap.add_argument("--ws-vary", nargs="+", choices=WS_VARY_CHOICES, default=["sigma_s"], metavar="P",
+                     help="WS parameter(s) that follow --ws-truth (default sigma_s; 'sigma_s sigma_w' varies both, "
+                          "sigma_w with a milder 0.7 -> 1.3 factor). a and m stay constant (they are pinned).")
+    ap.add_argument("--smc-anomaly", type=float, default=0.12, metavar="DTHETA",
+                     help="Amplitude [m3/m3] of the localized wet SMC anomaly (Gaussian blob, default 0.12; 0 = no "
+                          "anomaly = legacy truth). Its contrast changes per epoch (x 1 +- --smc-anomaly-time-mod "
+                          "with the season): ~0.06 in the dry epochs, ~0.18 in the wet ones.")
+    ap.add_argument("--smc-anomaly-time-mod", type=float, default=0.5, metavar="F",
+                     help="Seasonal modulation of the anomaly contrast, 0 <= F < 1 (default 0.5; 0 = same every epoch).")
+    ap.add_argument("--smc-anomaly-sigma", type=float, default=40.0, metavar="M",
+                     help="Gaussian sigma [m] of the anomaly (default 40: a few stations sit inside 1 sigma).")
     ap.add_argument("--forward-models", nargs="+", default=["CS"], metavar="FM",
                      help="EMagPy forward model(s) of the inversion ensemble written into the scenario "
                           "(default CS; e.g. 'CS FSlin' doubles the ensemble, FSlin costs about 16x CS).")
     ap.add_argument("--seed", type=int, default=42)
     em_options.add_em_arg(ap)      # solver written into the scenario (default lbfgsb; the mirror has fixed depths)
     args = ap.parse_args()
-    configure_ws_truth(args.ws_truth)
+    configure_ws_truth(args.ws_truth, args.ws_vary)
+    configure_smc_anomaly(args.smc_anomaly, time_mod=args.smc_anomaly_time_mod, sigma_m=args.smc_anomaly_sigma)
+    chosen_epochs = select_epochs(args.epochs)
     if args.depths0 is not None:
         configure_layers(args.depths0)
 
@@ -657,13 +832,23 @@ def main():
     elif args.standin_stations is not None:
         ap.error("--coord-csv and --standin-stations are mutually exclusive")
 
+    if args.layout == "grid":
+        gx, gy, _ = grid_nodes(args.max_points, args.grid_spacing)
+        if args.standin_stations is not None and not args.no_snap_stations:
+            n_moved = snap_stations_to_grid(args.coord_csv, gx, gy)
+            print(f"[STANDIN] snapped {n_moved} stations onto EM grid nodes (every station has an EM point at 0 m)")
+        miss = unmatched_stations(args.coord_csv, gx, gy, window_m=3.0)
+        if miss:
+            print(f"[WARN] {len(miss)} station(s) have no EM grid node within window_m = 3 m and will not be "
+                  f"matched: {', '.join(miss)} -- use a finer --grid-spacing or a larger window_m in the scenario")
+
     em_records = generate_em_surveys(
         args.outdir, scale=args.scale, max_points=args.max_points,
         eca_noise_level=args.eca_noise, seed=args.seed,
-        layout=args.layout, grid_spacing=args.grid_spacing,
+        layout=args.layout, grid_spacing=args.grid_spacing, epochs=args.epochs,
     )
-    start_date = REAL_EM_EPOCHS[0][2]
-    end_date = REAL_EM_EPOCHS[-1][2]
+    start_date = chosen_epochs[0][2]
+    end_date = chosen_epochs[-1][2]
     generate_tdr_stations(
         args.outdir, args.coord_csv, start_date, end_date,
         freq_days=args.tdr_freq_days, tdr_noise_std=args.tdr_noise_std,
