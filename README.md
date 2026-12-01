@@ -339,7 +339,7 @@ python run_all_hypotheses.py --only 2 3 --base real_L3_base        # H2 and H3 w
 
 ## Hypotheses on a synthetic MFC2 dataset (known truth, simple model)
 
-`generate_synthetic_real_mirror.py` builds a synthetic twin of the MFC2 deployment (7 EM survey dates with the real point-count asymmetry, daily TDR at 15/30 cm, truth arrays in `ground_truth/`). The `hyp*` scripts run on it unchanged, with `--data synthetic` (which is `--config mfc2_synthetic/mfc2_real_synthetic_mirror.json --base mfc2_real_synthetic_mirror` plus a separate output folder, `mfc2_outputs/hypotheses_synthetic/`):
+`generate_synthetic_real_mirror.py` builds a synthetic twin of the MFC2 deployment (4 of the 7 real EM survey dates by default, one regular EM grid identical in every epoch, daily TDR at 15/30 cm, a localized wet SMC anomaly, truth arrays in `ground_truth/`). The `hyp*` scripts run on it unchanged, with `--data synthetic` (which is `--config mfc2_synthetic/mfc2_real_synthetic_mirror.json --base mfc2_real_synthetic_mirror` plus a separate output folder, `mfc2_outputs/hypotheses_synthetic/`):
 
 ```bash
 # 1. dataset: 20 stand-in stations, 2 layers (one interface between the 15 and 30 cm TDR depths)
@@ -355,6 +355,30 @@ python hyp1_layers_ws_freedom.py --data synthetic --designs L2 --free-k 0 1 2 3 
 ./run_one_scenario.sh -s mfc2_real_synthetic_mirror \
     -c mfc2_synthetic/mfc2_real_synthetic_mirror.json --mode 2d --stage calibrate
 ```
+
+### Recipes: stronger SMC anomaly, 4 epochs, fewer points, WS gradient
+
+The generator defaults are: a wet Gaussian SMC anomaly whose contrast changes per epoch (about +0.06 theta in the dry epochs, +0.18 in the wet ones), epochs `1 4 6 7` (Aug-20 dry, Feb-21 wet, Aug-21 dry, Dec-21 wet; the degraded epoch 3 is left out), a 12 m regular grid (368 points per epoch, no empty points) and the 20 stations snapped onto grid nodes. Regenerate, then run the hypotheses unchanged:
+
+```bash
+# A. homogeneous WS truth (defaults above)
+python generate_synthetic_real_mirror.py
+python run_all_hypotheses.py --data synthetic --em-method rope --stage both
+
+# B. WS gradient on the SAME anomaly as the SMC (sigma_s 50 -> 150 mS/m, sigma_w x0.7 -> x1.3)
+python generate_synthetic_real_mirror.py --ws-truth anomaly --ws-vary sigma_s sigma_w
+python run_all_hypotheses.py --data synthetic --em-method rope --stage both
+
+# B'. only sigma_s varies;  B''. the older west -> east gradient (no anomaly shape)
+python generate_synthetic_real_mirror.py --ws-truth anomaly --ws-vary sigma_s
+python generate_synthetic_real_mirror.py --ws-truth gradient
+
+# knobs: anomaly amplitude / seasonal modulation / size, epochs, point density
+python generate_synthetic_real_mirror.py --smc-anomaly 0.15 --smc-anomaly-time-mod 0.5 --smc-anomaly-sigma 40 \
+    --epochs 1 4 6 7 --grid-spacing 12          # --smc-anomaly 0 = legacy truth; --epochs 1 2 3 4 5 6 7 = all
+```
+
+Each generator call overwrites `mfc2_synthetic/` (old epoch files and the EM prefilter caches are deleted), so regenerate before every run of a different truth, and drop old `ensemble_cache_*` files and `mfc2_outputs/hypotheses_synthetic/`. The stand-in stations are snapped onto EM grid nodes because the probe match only looks 3 m (`window_m`) around a station (`--no-snap-stations` to disable). With a 12 m grid, the hyp3 default bandwidths 1 and 2 m are smaller than the spacing: use e.g. `python hyp3_localized_bandwidth.py --data synthetic --bandwidths 12 24 36 48`.
 
 In hyp1 use `--designs L2`: the mirror only has TDR at 15 and 30 cm, so `L3` / `L4` have horizons without a sensor (hyp2 / hyp3 take their layers from the base scenario, 2 for the mirror). The `coord_file` written into the generated JSON is an absolute path to `mfc2_synthetic/standin_coordinates.csv`; if you move the repository, re-run the generator (or edit that line).
 
@@ -374,10 +398,10 @@ Every hypothesis includes the **K = 0 floor** (all four WS parameters pinned at 
 
 - `--standin-stations N` is **not the real station layout**: a jittered grid inside the footprint of all dense EM epochs. Pass `--coord-csv SOILNET_MFC2_coordinates_sensors.csv` instead to use the real one (the two options exclude each other).
 - `--depths0` sets the layer interfaces of the truth and the scenario. The default (`0.3 0.6 1.0`, 4 layers) has two layers the 15/30 cm TDR cannot see (the run warns about uncovered horizons); `--depths0 0.225` is the simple design.
-- `--ws-truth` sets how the truth sigma_s varies (`a`, `m`, `sigma_w` stay constant; nothing varies in time): `constant` (default), `per_horizon` (100, 150, 200, ...), `gradient` (50 to 150 from west to east), `zones` (50 west / 150 east, sharp boundary at mid-footprint). The truth values are saved as `ground_truth/*_ws_sigma_s.npy` (EM points x layers, TDR stations x layers). The calibration's `sigma_s` bounds are [0, 200].
+- `--ws-truth` sets how the truth sigma_s varies (`a`, `m` stay constant; nothing varies in time): `constant` (default), `per_horizon` (100, 150, 200, ...), `gradient` (50 to 150 from west to east), `zones` (50 west / 150 east, sharp boundary at mid-footprint), `anomaly` (smooth 50 to 150 following the same Gaussian blob as the SMC anomaly). `--ws-vary sigma_s sigma_w` also lets sigma_w follow the mode (milder, x0.7 to x1.3). The truth values are saved as `ground_truth/*_ws_sigma_s.npy` and `*_ws_sigma_w.npy` (EM points x layers, TDR stations x layers). The calibration's `sigma_s` bounds are [0, 200].
 - Truth arrays are in `<outdir>/ground_truth/`; they are never read by the pipeline.
 - **Truth maps during the run.** The generated / committed mirror JSON carries `"ground_truth_dir": "mfc2_synthetic/ground_truth"` (scenario key, optional, real-data mode). When it is set, Step 0 of every run (also `--quick`, `--stage calibrate` / `map`, and the `hyp*` scripts, which inherit it) writes three figures to `<run folder>/truth/`: `truth_xy.png` (plan view of theta for the driest and the wettest survey, and of sigma_s, one row per layer, with the TDR stations), `truth_xz.png` (vertical section at the field-centre northing: theta, sigma_s, layer interfaces, the 15 / 30 cm TDR depths) and `truth_ws_params.png` (all four Waxman-Smits parameters a, m, sigma_w, sigma_s). The truth is display only; Steps 1-6 never read it. Real-data scenarios have no such key and are unchanged. If the folder is missing or the plot fails, the run logs a `[STEP 0][WARN]` and continues.
-- **What the truth maps contain.** theta: a fixed smooth spatial pattern + a depth trend + a uniform seasonal offset (the pattern is the same on every date, hence two surveys by default). `a = 0.5`, `m = 3`, `sigma_w = 500 mS/m` are constant in space, depth and time, so their panels are flat; only `sigma_s` can vary (`--ws-truth`, detected from the saved arrays). The grid is evaluated with the generator's own functions and checked against the saved `ground_truth/*.npy` (the log line `[truth] ... max |diff|` must be ~0).
+- **What the truth maps contain.** theta: a fixed smooth spatial pattern + a depth trend + a uniform seasonal offset + the localized wet anomaly (`--smc-anomaly`, contrast scaled per date by the season). `a = 0.5`, `m = 3`, `sigma_w = 500 mS/m` are constant in space, depth and time, so their panels are flat; only `sigma_s` can vary (`--ws-truth`, detected from the saved arrays). The grid is evaluated with the generator's own functions and checked against the saved `ground_truth/*.npy` (the log line `[truth] ... max |diff|` must be ~0).
 - **Stand-alone** (no run needed): `python plot_synthetic_truth.py` writes the same three figures to `mfc2_synthetic/truth_plots/`; `--epochs 1 4 6` picks surveys, `--y <northing>` and `--zmax` set the xz section. Code: `plots/synthetic_truth.py`.
 
 ## Compare runs
