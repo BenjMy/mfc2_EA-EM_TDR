@@ -702,11 +702,16 @@ def generate_tdr_stations(outdir: str, coord_csv: str, start_date: str,
 # Scenario JSON
 # ---------------------------------------------------------------------------
 
+MIRROR_NAME = "mfc2_real_synthetic_mirror"
+
+
 def write_scenario_json(outdir: str, em_dir: str, tdr_dir: str, coord_file: str,
                         em_method: str = em_options.RUN_DEFAULT_EM,
-                        forward_models: list[str] | None = None) -> str:
+                        forward_models: list[str] | None = None,
+                        tag: str = "") -> str:
+    name = f"{MIRROR_NAME}_{tag}" if tag else MIRROR_NAME     # tag "" = legacy name
     scenario = {
-        "mfc2_real_synthetic_mirror": {
+        name: {
             "description": (
                 "Synthetic twin of the real MFC2 deployment: a subset of the real EM "
                 "survey dates (default Aug-20, Feb-21, Aug-21, Dec-21), a regular EM "
@@ -714,7 +719,7 @@ def write_scenario_json(outdir: str, em_dir: str, tdr_dir: str, coord_file: str,
                 "with known ground truth for scoring. "
                 f"Waxman-Smits truth: {WS_TRUTH_MODE} ({'+'.join(WS_VARY)}); SMC anomaly amp {ANOMALY_AMP:g}."
             ),
-            "output_dir": OUTPUT_ROOT + "/mfc2_real_synthetic_mirror",
+            "output_dir": OUTPUT_ROOT + "/" + name,
             "data_source": "real",
             "em_data_dir": em_dir,
             "em_unit": "ppm",
@@ -735,12 +740,12 @@ def write_scenario_json(outdir: str, em_dir: str, tdr_dir: str, coord_file: str,
             "spatial_match_tolerance_m": 3.0,
             "tdr_noise_std": 0.015,
             "eca_noise_level": 0.03,
-            "cache_tag": "mfc2_real_synthetic_mirror",
+            "cache_tag": name,
         }
     }
     import json
-    em_options.apply_em_method(scenario["mfc2_real_synthetic_mirror"], em_method, tag_paths=False)
-    path = os.path.join(outdir, "mfc2_real_synthetic_mirror.json")
+    em_options.apply_em_method(scenario[name], em_method, tag_paths=False)
+    path = os.path.join(outdir, name + ".json")
     with open(path, "w") as f:
         json.dump(scenario, f, indent=2)
     print(f"[SCENARIO] wrote {path}")
@@ -750,6 +755,57 @@ def write_scenario_json(outdir: str, em_dir: str, tdr_dir: str, coord_file: str,
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
+
+def _fmt(v) -> str:
+    return f"{v:g}".replace(".", "p").replace("-", "m")
+
+
+def auto_tag(args) -> str:
+    """Folder / scenario suffix built from the arguments that differ from their defaults ('' = all default)."""
+    p = []
+    if args.depths0 is not None and list(args.depths0) != list(DEPTHS0):
+        p.append("d" + "-".join(_fmt(d) for d in args.depths0))
+    if args.ws_truth != "constant":
+        p.append("ws" + args.ws_truth + ("" if list(args.ws_vary) == ["sigma_s"]
+                                         else "-" + "-".join(v.replace("sigma_", "sig") for v in args.ws_vary)))
+    if args.smc_anomaly != 0.12:
+        p.append("anom" + _fmt(args.smc_anomaly))
+    if args.smc_anomaly_time_mod != 0.5:
+        p.append("tm" + _fmt(args.smc_anomaly_time_mod))
+    if args.smc_anomaly_sigma != 40.0:
+        p.append("asig" + _fmt(args.smc_anomaly_sigma))
+    if list(args.epochs) != list(DEFAULT_EPOCHS):
+        p.append("ep" + "".join(str(e) for e in args.epochs))
+    if args.layout != "grid":
+        p.append(args.layout)
+    if args.grid_spacing != 12.0:
+        p.append("gs" + _fmt(args.grid_spacing))
+    if args.scale != 0.01:
+        p.append("sc" + _fmt(args.scale))
+    if args.max_points != 150:
+        p.append("mp" + str(args.max_points))
+    if list(args.forward_models) != ["CS"]:
+        p.append("fm" + "-".join(args.forward_models))
+    if args.coord_csv is not None:
+        p.append("realxy")
+    elif args.standin_stations not in (None, 20):
+        p.append("st" + str(args.standin_stations))
+    if args.no_snap_stations:
+        p.append("nosnap")
+    if args.eca_noise != 0.03:
+        p.append("eca" + _fmt(args.eca_noise))
+    if args.tdr_noise_std != 0.015:
+        p.append("tdrn" + _fmt(args.tdr_noise_std))
+    if args.tdr_freq_days != 1:
+        p.append("tdrf" + str(args.tdr_freq_days))
+    if args.tdr_missing_frac != 0.02:
+        p.append("miss" + _fmt(args.tdr_missing_frac))
+    if args.seed != 42:
+        p.append("seed" + str(args.seed))
+    if args.em_method != em_options.RUN_DEFAULT_EM:
+        p.append(args.em_method)
+    return "_".join(p)
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
@@ -761,7 +817,13 @@ def main():
                           "reading --coord-csv (NOT the real layout; see make_standin_coords). "
                           "Default: 20 when --coord-csv is not given.")
     ap.add_argument("--outdir", default="mfc2_synthetic",
-                     help="Output folder (default mfc2_synthetic = the folder --data synthetic reads).")
+                     help="Parent output folder (default mfc2_synthetic). The data go to <outdir>/<tag> (see --tag).")
+    ap.add_argument("--tag", default="auto", metavar="TAG",
+                     help="Sub-folder AND scenario-name suffix: 'auto' (default) = built from the arguments that "
+                          "differ from their defaults (all default -> no tag: <outdir> itself, the legacy "
+                          "mfc2_synthetic/mfc2_real_synthetic_mirror.json that --data synthetic reads); '' = no tag; "
+                          "any other text = that tag. A tagged mirror is run with "
+                          "'run_all_hypotheses.py --data synthetic --mirror TAG' (own output folder, own cache).")
     ap.add_argument("--scale", type=float, default=0.01,
                      help="Fraction of the REAL per-epoch point count to simulate "
                           "(default 0.01 -- fast smoke-test scale; use up to 1.0 "
@@ -818,6 +880,10 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     em_options.add_em_arg(ap)      # solver written into the scenario (default lbfgsb; the mirror has fixed depths)
     args = ap.parse_args()
+    tag = auto_tag(args) if args.tag == "auto" else args.tag
+    if tag:
+        args.outdir = os.path.join(args.outdir, tag)
+        print(f"[TAG] {tag!r} -> {args.outdir}")
     configure_ws_truth(args.ws_truth, args.ws_vary)
     configure_smc_anomaly(args.smc_anomaly, time_mod=args.smc_anomaly_time_mod, sigma_m=args.smc_anomaly_sigma)
     chosen_epochs = select_epochs(args.epochs)
@@ -858,11 +924,13 @@ def main():
     em_dir = os.path.join(args.outdir, "EMI_MFC2_synthetic")
     tdr_dir = os.path.join(args.outdir, "daily_MFC_synthetic")
     write_scenario_json(args.outdir, em_dir, tdr_dir, os.path.abspath(args.coord_csv), args.em_method,
-                        forward_models=args.forward_models)
+                        forward_models=args.forward_models, tag=tag)
 
     print(f"\n[DONE] {len(em_records)} EM epochs, "
           f"{len(pd.read_csv(args.coord_csv, delimiter=';', comment='['))} TDR stations "
           f"written under '{args.outdir}'.")
+    if tag:
+        print(f"[NEXT] python run_all_hypotheses.py --data synthetic --mirror {tag} --stage both")
 
 
 if __name__ == "__main__":

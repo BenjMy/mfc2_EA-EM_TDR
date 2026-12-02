@@ -208,6 +208,9 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_out_dir: str,
                    help="'real' = the field data in ./data (default); 'synthetic' = the synthetic mirror "
                         f"({SYNTHETIC_CONFIG}, known truth). Shortcut for --config/--base; outputs go under "
                         f"{SYNTHETIC_OUT_ROOT}/ instead of {OUT_ROOT}/")
+    g.add_argument("--mirror", default=None, metavar="TAG",
+                   help="synthetic mirror made with generate_synthetic_real_mirror.py --tag TAG (folder "
+                        f"mfc2_synthetic/TAG/); implies --data synthetic, outputs under {SYNTHETIC_OUT_ROOT}/TAG/")
     g.add_argument("--config", default=BASE_CONFIG,
                    help="scenarios JSON the parent scenario is copied from (default: %(default)s)")
     g.add_argument("--base", default=BASE_SCENARIO,
@@ -273,10 +276,17 @@ def _plot_maps_only(cfg: dict, names: list[str], cfg_path: str) -> int:
     return 1 if failed else 0
 
 
-def _to_synthetic_root(path: str | None) -> str | None:
-    """mfc2_outputs/hypotheses[/x]  ->  mfc2_outputs/hypotheses_synthetic[/x] (other paths untouched)."""
+def mirror_tag(base: str | None) -> str:
+    """'mfc2_real_synthetic_mirror_<tag>' -> '<tag>' ('' for the untagged mirror or any other scenario)."""
+    prefix = SYNTHETIC_BASE + "_"
+    return base[len(prefix):] if base and base.startswith(prefix) else ""
+
+
+def _to_synthetic_root(path: str | None, tag: str = "") -> str | None:
+    """mfc2_outputs/hypotheses[/x]  ->  mfc2_outputs/hypotheses_synthetic[/<tag>][/x] (other paths untouched)."""
     if path and (path == OUT_ROOT or path.startswith(OUT_ROOT + os.sep)):
-        return SYNTHETIC_OUT_ROOT + path[len(OUT_ROOT):]
+        root = os.path.join(SYNTHETIC_OUT_ROOT, tag) if tag else SYNTHETIC_OUT_ROOT
+        return root + path[len(OUT_ROOT):]
     return path
 
 
@@ -285,6 +295,12 @@ def parse_args(ap: argparse.ArgumentParser, argv: list[str]) -> argparse.Namespa
     args = ap.parse_args(argv)
     if getattr(args, "stage", None) == "full":
         args.stage = "none"               # run_pipeline.py's name for the un-split run
+    if getattr(args, "mirror", None):
+        args.data = "synthetic"
+        if args.config == BASE_CONFIG:
+            args.config = f"mfc2_synthetic/{args.mirror}/{SYNTHETIC_BASE}_{args.mirror}.json"
+        if args.base == BASE_SCENARIO:
+            args.base = f"{SYNTHETIC_BASE}_{args.mirror}"
     if args.data is None and args.config != BASE_CONFIG and "synthetic" in os.path.basename(args.config).lower():
         args.data = "synthetic"           # a mirror JSON given with --config: treat it as such
         print("[data] --config looks like the synthetic mirror: using --data synthetic "
@@ -298,7 +314,7 @@ def parse_args(ap: argparse.ArgumentParser, argv: list[str]) -> argparse.Namespa
     if args.data == "synthetic":
         for attr in ("out_dir", "out_root"):
             if hasattr(args, attr):
-                setattr(args, attr, _to_synthetic_root(getattr(args, attr)))
+                setattr(args, attr, _to_synthetic_root(getattr(args, attr), mirror_tag(args.base)))
     return args
 
 
