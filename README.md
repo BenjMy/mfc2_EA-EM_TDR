@@ -393,6 +393,17 @@ python run_all_hypotheses.py --data synthetic --mirror d0p225 --stage both --onl
 python run_all_hypotheses.py --data synthetic --mirror d0p225 --stage both --only 1 --plot-map   # redraw only, runs nothing
 ```
 
+How to read a tag: `p` is the decimal point and `m` a minus sign inside numbers, `_` separates the arguments, `-` separates several values of one argument, and anything not in the tag is at its default (20 stand-in stations, SMC anomaly 0.12, epochs `1 4 6 7`, 12 m grid, homogeneous WS truth).
+
+| tag | arguments | meaning |
+|---|---|---|
+| *(empty)* | all default | legacy `mfc2_synthetic/`, 4 layers (`0.3 0.6 1.0`), homogeneous WS |
+| `d0p225` | `--depths0 0.225` | 2 layers (one interface at 22.5 cm, between the 15 and 30 cm TDR depths), homogeneous WS |
+| `d0p225_wsanomaly-sigs-sigw` | `--depths0 0.225 --ws-truth anomaly --ws-vary sigma_s sigma_w` | same 2 layers, WS truth varies with the SMC anomaly blob: sigma_s 50 -> 150 mS/m, sigma_w x0.7 -> x1.3 (`sigs` = sigma_s, `sigw` = sigma_w) |
+| `d0p225_anom0` | `--depths0 0.225 --smc-anomaly 0` | 2 layers, no wet anomaly (legacy truth) |
+
+The order of `--ws-vary` is part of the tag (`sigw-sigs` is another folder for the same truth), so keep it consistent. Comparing the hypothesis results of two tags isolates one factor, e.g. `d0p225` vs `d0p225_wsanomaly-sigs-sigw` = the effect of a spatially varying WS truth.
+
 `--mirror TAG` (all hypothesis scripts) implies `--data synthetic`, selects `mfc2_synthetic/<TAG>/mfc2_real_synthetic_mirror_<TAG>.json` and writes the results to `mfc2_outputs/hypotheses_synthetic/<TAG>/`, so mirrors never share run folders or caches. `--plot-map` only redraws maps of finished `map` runs (it prints `!!! ... no finished map run` otherwise): run `--stage both` first. `--only N ...` picks hypotheses (default 1 2 3; 4 and 5 only when named).
 
 In hyp1 use `--designs L2`: the mirror only has TDR at 15 and 30 cm, so `L3` / `L4` have horizons without a sensor (hyp2 / hyp3 take their layers from the base scenario, 2 for the mirror). The `coord_file` written into the generated JSON is an absolute path to `mfc2_synthetic/standin_coordinates.csv`; if you move the repository, re-run the generator (or edit that line).
