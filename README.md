@@ -40,7 +40,7 @@ Three kinds of input go through the same pipeline. Short copy-paste version: [`R
 | **synthetic mirror** | `mfc2_synthetic/mfc2_real_synthetic_mirror.json` | A synthetic twin of the field deployment (same 7 EM dates and point-count asymmetry, same TDR depths, known truth), written as files by `generate_synthetic_real_mirror.py` and read by the real-data loader. |
 | **in-process synthetic** | `ensemble_scenarios.json` | Synthetic scenarios generated inside the run (`2d`, `1d_surface_tdr`, ...). |
 
-The hypothesis scripts (`run_all_hypotheses.py`, `hyp1_*` to `hyp5_*`) choose between the first two with one switch, **`--data real`** (default) or **`--data synthetic`**. It sets `--config` and `--base`, and synthetic results go to `mfc2_outputs/hypotheses_synthetic/` so they never overwrite the real ones (`--config <mirror json>` without `--data` is detected as synthetic). The plan printed by `--dry-run` has a `DATA:` line with the EM / TDR / coordinate paths and says `REAL FIELD DATA` or `SYNTHETIC MIRROR`.
+The hypothesis scripts (`run_all_hypotheses.py`, `hyp1_*` to `hyp5_*`) choose between the first two with one switch, **`--data real`** (default) or **`--data synthetic`** (`--mirror TAG` picks a tagged mirror, see below). It sets `--config` and `--base`, and synthetic results go to `mfc2_outputs/hypotheses_synthetic/` so they never overwrite the real ones (`--config <mirror json>` without `--data` is detected as synthetic). The plan printed by `--dry-run` has a `DATA:` line with the EM / TDR / coordinate paths and says `REAL FIELD DATA` or `SYNTHETIC MIRROR`.
 
 Caveat: the mirror is read through the real-data loader (`"data_source": "real"` in its JSON), so the banner of `run_one_scenario.sh` says `REAL DATA` for it as well. In that launcher, check the `EM=` path (`./data/EMI_MFC2/` = real, `mfc2_synthetic/EMI_MFC2_synthetic` = mirror).
 
@@ -344,8 +344,10 @@ python run_all_hypotheses.py --only 2 3 --base real_L3_base        # H2 and H3 w
 ```bash
 # 1. dataset: 20 stand-in stations, 2 layers (one interface between the 15 and 30 cm TDR depths)
 #    (a copy is already committed in mfc2_synthetic/; re-run only to change it)
+#    non-default arguments are written to mfc2_synthetic/<tag>/ (tag here: d0p225_mp120), see
+#    "Several mirrors side by side"; use --tag "" to write to mfc2_synthetic/ itself
 python generate_synthetic_real_mirror.py --standin-stations 20 --depths0 0.225 \
-    --max-points 120 --outdir mfc2_synthetic
+    --max-points 120 --outdir mfc2_synthetic --tag """
 # 2. hypotheses: look at the plan first (the DATA: line must say SYNTHETIC MIRROR), then run
 python run_all_hypotheses.py --data synthetic --fast --dry-run
 python run_all_hypotheses.py --data synthetic --fast               # smoke test; drop --fast for the full ensemble
@@ -378,7 +380,20 @@ python generate_synthetic_real_mirror.py --smc-anomaly 0.15 --smc-anomaly-time-m
     --epochs 1 4 6 7 --grid-spacing 12          # --smc-anomaly 0 = legacy truth; --epochs 1 2 3 4 5 6 7 = all
 ```
 
-Each generator call overwrites `mfc2_synthetic/` (old epoch files and the EM prefilter caches are deleted), so regenerate before every run of a different truth, and drop old `ensemble_cache_*` files and `mfc2_outputs/hypotheses_synthetic/`. The stand-in stations are snapped onto EM grid nodes because the probe match only looks 3 m (`window_m`) around a station (`--no-snap-stations` to disable). With a 12 m grid, the hyp3 default bandwidths 1 and 2 m are smaller than the spacing: use e.g. `python hyp3_localized_bandwidth.py --data synthetic --bandwidths 12 24 36 48`.
+Each generator call overwrites its own output folder (old epoch files and the EM prefilter caches are deleted); with the default `--tag auto` that folder depends on the arguments, see the next subsection. Drop old `ensemble_cache_*` files when you regenerate the same folder with another truth. The stand-in stations are snapped onto EM grid nodes because the probe match only looks 3 m (`window_m`) around a station (`--no-snap-stations` to disable). With a 12 m grid, the hyp3 default bandwidths 1 and 2 m are smaller than the spacing: use e.g. `python hyp3_localized_bandwidth.py --data synthetic --bandwidths 12 24 36 48`.
+
+### Several mirrors side by side (`--tag` / `--mirror`)
+
+`generate_synthetic_real_mirror.py --tag auto` (default) builds a tag from the arguments that differ from their defaults and writes everything to `mfc2_synthetic/<tag>/`, with the tag also in the scenario name, `output_dir` and `cache_tag` (`mfc2_real_synthetic_mirror_<tag>`). All-default arguments give an empty tag: the legacy `mfc2_synthetic/mfc2_real_synthetic_mirror.json`. `--tag ""` forces no tag, `--tag NAME` sets one by hand. The tag covers `--depths0` (`d0p225`), `--ws-truth` / `--ws-vary` (`wsanomaly-sigs-sigw`), `--smc-anomaly*`, `--epochs`, `--layout`, `--grid-spacing`, `--scale`, `--max-points`, `--forward-models`, `--standin-stations` / `--coord-csv`, noise and TDR options, `--seed` and `--em-method`, joined with `_`, e.g. `d0p225_wsanomaly-sigs-sigw`. The generator prints the matching command at the end.
+
+```bash
+# homogeneous WS (default --ws-truth constant), 2 layers
+python generate_synthetic_real_mirror.py --standin-stations 20 --depths0 0.225        # tag d0p225
+python run_all_hypotheses.py --data synthetic --mirror d0p225 --stage both --only 1
+python run_all_hypotheses.py --data synthetic --mirror d0p225 --stage both --only 1 --plot-map   # redraw only, runs nothing
+```
+
+`--mirror TAG` (all hypothesis scripts) implies `--data synthetic`, selects `mfc2_synthetic/<TAG>/mfc2_real_synthetic_mirror_<TAG>.json` and writes the results to `mfc2_outputs/hypotheses_synthetic/<TAG>/`, so mirrors never share run folders or caches. `--plot-map` only redraws maps of finished `map` runs (it prints `!!! ... no finished map run` otherwise): run `--stage both` first. `--only N ...` picks hypotheses (default 1 2 3; 4 and 5 only when named).
 
 In hyp1 use `--designs L2`: the mirror only has TDR at 15 and 30 cm, so `L3` / `L4` have horizons without a sensor (hyp2 / hyp3 take their layers from the base scenario, 2 for the mirror). The `coord_file` written into the generated JSON is an absolute path to `mfc2_synthetic/standin_coordinates.csv`; if you move the repository, re-run the generator (or edit that line).
 

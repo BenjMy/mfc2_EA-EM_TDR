@@ -17,7 +17,7 @@ Run everything from the repository root. Two datasets, same pipeline:
 
 ```bash
 python generate_synthetic_real_mirror.py --standin-stations 20 --depths0 0.225 \
-    --max-points 120 --outdir mfc2_synthetic
+    --max-points 120 --outdir mfc2_synthetic --tag ""
 ```
 (Already committed in `mfc2_synthetic/`; re-run only to change it.)
 
