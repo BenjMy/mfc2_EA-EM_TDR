@@ -52,6 +52,7 @@ from __future__ import annotations
 from EA_EM_config import OUTPUT_ROOT  # central output root (EA_EM_config.py)
 import em_options
 import argparse
+import json
 import os
 import numpy as np
 import pandas as pd
@@ -262,10 +263,77 @@ def theta_truth(x, y, layer_idx: int, iso_date: str, rng: np.random.Generator,
 # How the Waxman-Smits TRUTH varies. "constant" (default) = one value everywhere.
 # Only sigma_s varies (a, m, sigma_w stay at their constants): it is the parameter the
 # real calibration frees (K = 1) and that to-do items B-E want to resolve in space.
-WS_TRUTH_MODES = ("constant", "per_horizon", "gradient", "zones", "anomaly")
+WS_TRUTH_MODES = ("constant", "per_horizon", "gradient", "zones", "anomaly", "lens", "ramp")
 WS_TRUTH_MODE = "constant"
 WS_VARY = ("sigma_s",)            # which WS parameters follow the mode (sigma_s and/or sigma_w)
 WS_VARY_CHOICES = ("sigma_s", "sigma_w")
+
+
+# Geometry of the two "conceptual" WS truths (modes ``lens`` and ``ramp``). Unlike ``anomaly`` they do NOT reuse the
+# SMC blob, so the conductive feature is not confounded with the wet one (EC cannot tell them apart).
+#   lens : buried CLAY LENS / paleochannel. sigma_s factor 1 + LENS_AMP * mask at the centre, 1 (= background)
+#          outside; mask = ELONGATED Gaussian (long axis LENS_ANGLE_DEG from x), only in layers LENS_LAYERS.
+#   ramp : smooth SAND -> CLAY TRANSITION west -> east: factor 0.5 -> 1.5 (logistic) centred at RAMP_X_FRAC of the
+#          footprint, 10-90 % width RAMP_WIDTH_M. A zones-like boundary with a finite width.
+LENS_CENTER_FRAC = (0.30, 0.45)        # (x, y) fractions of the footprint; the SMC blob sits at (0.55, 0.50)
+LENS_SIGMA_ALONG_M = 45.0              # Gaussian sigma along the long axis [m]
+LENS_SIGMA_ACROSS_M = 12.0             # ... across it [m]
+LENS_ANGLE_DEG = 35.0                  # long axis, counter-clockwise from +x
+LENS_LAYERS = (1, 2)                   # 0-based layer indices that contain the lens (those that exist)
+LENS_AMP = 1.5                         # sigma_s x (1 + 1.5) = x2.5 at the centre
+RAMP_X_FRAC = 0.5
+RAMP_WIDTH_M = 20.0
+
+
+def configure_ws_shapes(*, lens_center_frac=None, lens_sigma_m=None, lens_angle_deg=None, lens_layers=None,
+                        lens_amp=None, ramp_x_frac=None, ramp_width_m=None) -> None:
+    """Set the geometry of the ``lens`` / ``ramp`` WS truths (None = keep). Call before generating anything."""
+    global LENS_CENTER_FRAC, LENS_SIGMA_ALONG_M, LENS_SIGMA_ACROSS_M, LENS_ANGLE_DEG, LENS_LAYERS, LENS_AMP
+    global RAMP_X_FRAC, RAMP_WIDTH_M
+    if lens_center_frac is not None:
+        if len(lens_center_frac) != 2 or not all(0.0 <= float(c) <= 1.0 for c in lens_center_frac):
+            raise ValueError("lens centre must be two fractions in [0, 1]")
+        LENS_CENTER_FRAC = (float(lens_center_frac[0]), float(lens_center_frac[1]))
+    if lens_sigma_m is not None:
+        if len(lens_sigma_m) != 2 or min(lens_sigma_m) <= 0:
+            raise ValueError("lens sigma must be two positive lengths [m] (along, across)")
+        LENS_SIGMA_ALONG_M, LENS_SIGMA_ACROSS_M = float(lens_sigma_m[0]), float(lens_sigma_m[1])
+    if lens_angle_deg is not None:
+        LENS_ANGLE_DEG = float(lens_angle_deg)
+    if lens_layers is not None:
+        if not lens_layers or min(lens_layers) < 0:
+            raise ValueError("lens layers must be non-negative layer indices")
+        LENS_LAYERS = tuple(int(l) for l in lens_layers)
+    if lens_amp is not None:
+        if float(lens_amp) <= -1.0:
+            raise ValueError("lens amplitude must be > -1 (the sigma_s factor 1 + amp must stay positive)")
+        LENS_AMP = float(lens_amp)
+    if ramp_x_frac is not None:
+        if not 0.0 <= float(ramp_x_frac) <= 1.0:
+            raise ValueError("ramp position must be a fraction in [0, 1]")
+        RAMP_X_FRAC = float(ramp_x_frac)
+    if ramp_width_m is not None:
+        if float(ramp_width_m) <= 0:
+            raise ValueError("ramp width must be > 0 m")
+        RAMP_WIDTH_M = float(ramp_width_m)
+
+
+def lens_mask(x, y) -> np.ndarray:
+    """Elongated Gaussian in [0, 1] (1 at the lens centre), rotated by LENS_ANGLE_DEG."""
+    cx = _X0 + LENS_CENTER_FRAC[0] * (_X1 - _X0)
+    cy = _Y0 + LENS_CENTER_FRAC[1] * (_Y1 - _Y0)
+    th = np.deg2rad(LENS_ANGLE_DEG)
+    dx, dy = np.asarray(x, dtype=float) - cx, np.asarray(y, dtype=float) - cy
+    u = dx * np.cos(th) + dy * np.sin(th)            # along the long axis
+    v = -dx * np.sin(th) + dy * np.cos(th)           # across it
+    return np.exp(-0.5 * ((u / LENS_SIGMA_ALONG_M) ** 2 + (v / LENS_SIGMA_ACROSS_M) ** 2))
+
+
+def ramp_profile(x) -> np.ndarray:
+    """Logistic 0 -> 1 west -> east, centred at RAMP_X_FRAC, 10-90 % width RAMP_WIDTH_M."""
+    xm = _X0 + RAMP_X_FRAC * (_X1 - _X0)
+    scale = RAMP_WIDTH_M / 4.394                      # 10-90 % width of a logistic = 4.394 scale
+    return 1.0 / (1.0 + np.exp(-(np.asarray(x, dtype=float) - xm) / scale))
 
 
 def configure_ws_truth(mode: str, vary: tuple[str, ...] | list[str] = ("sigma_s",)) -> None:
@@ -274,6 +342,10 @@ def configure_ws_truth(mode: str, vary: tuple[str, ...] | list[str] = ("sigma_s"
     * per_horizon : sigma_s = WS_SIGMA_S * (1 + 0.5 * layer_index)   (100, 150, 200, ...)
     * gradient    : sigma_s = WS_SIGMA_S * (0.5 + xn), xn in [0, 1] west -> east (50 -> 150)
     * zones       : two zones split at xn = 0.5 (50 west, 150 east), sharp boundary
+    * lens        : buried clay lens / paleochannel: factor 1 outside, 1 + LENS_AMP at the centre of an ELONGATED,
+                    rotated Gaussian that sits away from the SMC blob and only in layers LENS_LAYERS
+                    (configure_ws_shapes)
+    * ramp        : smooth sand -> clay transition west -> east, factor 0.5 -> 1.5 over RAMP_WIDTH_M
     * anomaly     : same Gaussian blob as the SMC anomaly (anomaly_mask): factor 0.5 outside -> 1.5 at the centre
                     (a smooth gradient, same 50 -> 150 range as 'gradient'); layer independent
 
@@ -304,6 +376,10 @@ def _ws_factor(x, y, layer_idx) -> np.ndarray:
         out = np.where(xn < 0.5, 0.5, 1.5)
     elif WS_TRUTH_MODE == "anomaly":
         out = 0.5 + anomaly_mask(x, y)
+    elif WS_TRUTH_MODE == "lens":
+        out = 1.0 + LENS_AMP * lens_mask(x, y) * np.isin(layer.astype(int), LENS_LAYERS)
+    elif WS_TRUTH_MODE == "ramp":
+        out = 0.5 + ramp_profile(x)
     else:
         out = 1.0
     return np.broadcast_to(np.asarray(out, dtype=float), shape).copy()
@@ -768,6 +844,15 @@ def auto_tag(args) -> str:
     if args.ws_truth != "constant":
         p.append("ws" + args.ws_truth + ("" if list(args.ws_vary) == ["sigma_s"]
                                          else "-" + "-".join(v.replace("sigma_", "sig") for v in args.ws_vary)))
+    if args.ws_truth == "lens":
+        if args.ws_lens_amp is not None and args.ws_lens_amp != LENS_AMP:
+            p.append("lamp" + _fmt(args.ws_lens_amp))
+        if args.ws_lens_layers is not None and tuple(args.ws_lens_layers) != tuple(LENS_LAYERS):
+            p.append("ll" + "".join(str(l) for l in args.ws_lens_layers))
+        if args.ws_lens_angle is not None and args.ws_lens_angle != LENS_ANGLE_DEG:
+            p.append("lang" + _fmt(args.ws_lens_angle))
+    if args.ws_truth == "ramp" and args.ws_ramp_width is not None and args.ws_ramp_width != RAMP_WIDTH_M:
+        p.append("rw" + _fmt(args.ws_ramp_width))
     if args.smc_anomaly != 0.12:
         p.append("anom" + _fmt(args.smc_anomaly))
     if args.smc_anomaly_time_mod != 0.5:
@@ -862,7 +947,23 @@ def main():
     ap.add_argument("--ws-truth", choices=WS_TRUTH_MODES, default="constant",
                      help="How the WS truth varies: constant (default), per_horizon, gradient (west->east), "
                           "zones (two zones) or anomaly (smooth gradient with the SAME Gaussian blob as the SMC "
-                          "anomaly: 50 -> 150 mS/m for sigma_s). See configure_ws_truth.")
+                          "anomaly: 50 -> 150 mS/m for sigma_s), lens (buried clay lens: elongated, rotated, away from "
+                          "the SMC blob, in layers --ws-lens-layers only; background unchanged) or ramp (smooth "
+                          "sand -> clay transition west -> east). See configure_ws_truth / configure_ws_shapes.")
+    ap.add_argument("--ws-lens-center", nargs=2, type=float, default=None, metavar=("FX", "FY"),
+                     help=f"lens centre as footprint fractions (default {LENS_CENTER_FRAC}; the SMC blob is at (0.55, 0.50))")
+    ap.add_argument("--ws-lens-sigma", nargs=2, type=float, default=None, metavar=("ALONG", "ACROSS"),
+                     help=f"lens Gaussian sigma along / across the long axis [m] (default {LENS_SIGMA_ALONG_M:g} {LENS_SIGMA_ACROSS_M:g})")
+    ap.add_argument("--ws-lens-angle", type=float, default=None, metavar="DEG",
+                     help=f"long axis, counter-clockwise from +x (default {LENS_ANGLE_DEG:g})")
+    ap.add_argument("--ws-lens-layers", nargs="+", type=int, default=None, metavar="L",
+                     help=f"0-based layers that contain the lens (default {list(LENS_LAYERS)}; layers that do not exist are ignored)")
+    ap.add_argument("--ws-lens-amp", type=float, default=None, metavar="A",
+                     help=f"sigma_s is multiplied by 1 + A at the lens centre (default {LENS_AMP:g})")
+    ap.add_argument("--ws-ramp-x", type=float, default=None, metavar="F",
+                     help=f"ramp centre as a fraction of the footprint width (default {RAMP_X_FRAC:g})")
+    ap.add_argument("--ws-ramp-width", type=float, default=None, metavar="M",
+                     help=f"ramp 10-90 %% width [m] (default {RAMP_WIDTH_M:g})")
     ap.add_argument("--ws-vary", nargs="+", choices=WS_VARY_CHOICES, default=["sigma_s"], metavar="P",
                      help="WS parameter(s) that follow --ws-truth (default sigma_s; 'sigma_s sigma_w' varies both, "
                           "sigma_w with a milder 0.7 -> 1.3 factor). a and m stay constant (they are pinned).")
@@ -885,6 +986,9 @@ def main():
         args.outdir = os.path.join(args.outdir, tag)
         print(f"[TAG] {tag!r} -> {args.outdir}")
     configure_ws_truth(args.ws_truth, args.ws_vary)
+    configure_ws_shapes(lens_center_frac=args.ws_lens_center, lens_sigma_m=args.ws_lens_sigma,
+                        lens_angle_deg=args.ws_lens_angle, lens_layers=args.ws_lens_layers,
+                        lens_amp=args.ws_lens_amp, ramp_x_frac=args.ws_ramp_x, ramp_width_m=args.ws_ramp_width)
     configure_smc_anomaly(args.smc_anomaly, time_mod=args.smc_anomaly_time_mod, sigma_m=args.smc_anomaly_sigma)
     chosen_epochs = select_epochs(args.epochs)
     if args.depths0 is not None:
@@ -924,7 +1028,12 @@ def main():
     # what mirror_truth needs to rebuild theta on other points
     with open(os.path.join(args.outdir, "ground_truth", "truth_settings.json"), "w", encoding="utf-8") as f:
         json.dump({"smc_anomaly": args.smc_anomaly, "time_mod": args.smc_anomaly_time_mod,
-                   "sigma_m": args.smc_anomaly_sigma}, f)
+                   "sigma_m": args.smc_anomaly_sigma,
+                   # WS truth (provenance; mirror_truth rebuilds theta only, the WS maps are in ground_truth/*.npy)
+                   "ws_truth": WS_TRUTH_MODE, "ws_vary": list(WS_VARY),
+                   "lens": {"center_frac": list(LENS_CENTER_FRAC), "sigma_m": [LENS_SIGMA_ALONG_M, LENS_SIGMA_ACROSS_M],
+                            "angle_deg": LENS_ANGLE_DEG, "layers": list(LENS_LAYERS), "amp": LENS_AMP},
+                   "ramp": {"x_frac": RAMP_X_FRAC, "width_m": RAMP_WIDTH_M}}, f)
 
     em_dir = os.path.join(args.outdir, "EMI_MFC2_synthetic")
     tdr_dir = os.path.join(args.outdir, "daily_MFC_synthetic")
