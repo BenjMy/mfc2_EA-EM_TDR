@@ -304,6 +304,10 @@ class ScenarioConfig:
     filter_percentile_qmax: float | None = 95.0
     """EM preprocessing (real mode): readings above this percentile are dropped; null = no upper cut."""
 
+    k_selection: str | None = None
+    """Step 5 selection of the stack depth K_stack: ``global`` / ``localized-loo`` (None = global). The CLI
+    ``--k-selection`` wins. ``localized-loo`` needs a localized bandwidth (or sweep)."""
+
     rolling_mean_window: int | None = 5
     """EM preprocessing (real mode): centred running mean of the coil readings (not x / y) over this
     many consecutive points; null or 1 = off."""
@@ -888,6 +892,10 @@ def _validate(name: str, raw: dict) -> None:
             f"Scenario '{name}': data_source must be 'synthetic' or 'real', "
             f"got {data_source!r}."
         )
+
+    if raw.get("k_selection") not in (None, "global", "localized-loo"):
+        raise ValueError(f"Scenario '{name}': k_selection must be 'global' or 'localized-loo', "
+                         f"got {raw.get('k_selection')!r}.")
 
     # ---- Train/validation split (Loiseau et al., 2026 Secs. 2.3/2.6) --
     tvs_method = raw.get("train_val_split", "off")
@@ -1633,6 +1641,7 @@ def load_scenario(
         filter_percentile_qmin = raw.get("filter_percentile_qmin", 5.0),
         filter_percentile_qmax = raw.get("filter_percentile_qmax", 95.0),
         rolling_mean_window    = raw.get("rolling_mean_window", 5),
+        k_selection            = raw.get("k_selection", None),
         time_tolerance_days = float(raw.get("time_tolerance_days", 1.0)),
         em_unit           = str(raw.get("em_unit", "ppt")),
         drop_coils        = drop_coils,

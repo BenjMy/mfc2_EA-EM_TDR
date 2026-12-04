@@ -15,7 +15,7 @@ The solver is the factor under test, so there is NO ``--em-method`` option here 
 The depth mode is the base scenario's own (real scenarios: fixed depths; for the fixed / free
 question use ``hyp5_layer_depths.py``).
 
-Per solver: one calibrated scenario (the base scenario's WS freedom) and one K = 0 reference (all four
+Per solver: one calibrated scenario (the base scenario's WS freedom) and one n_free = 0 reference (all four
 WS parameters pinned, nothing calibrated; it shares the solver's Step 1 cache, so it only costs
 Steps 2-6). Step 1 depends on the solver, so each solver has its OWN cache / run folder.
 
@@ -63,7 +63,7 @@ K0_NAMES = tuple(k0_name(s) for s in SOLVERS)
 
 def build_config(base_raw: dict, solvers: list[str], out_dir: str, base: str,
                  fast: bool = False, with_k0: bool = True) -> dict:
-    """One parent (copy of the base) + one child per solver (+ its K = 0 reference)."""
+    """One parent (copy of the base) + one child per solver (+ its n_free = 0 reference)."""
     unknown = [s for s in solvers if s not in SOLVERS]
     if unknown:
         raise ValueError(f"unknown solver(s) {unknown}; choose from {list(SOLVERS)}")
@@ -113,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
             names.append(k0_name(s))
             info[k0_name(s)] = {"solver": s, "k0": "yes"}
     if not args.no_k0:
-        plan.append("K = 0 reference per solver: all WS parameters pinned, shares that solver's Step 1 cache")
+        plan.append("n_free = 0 reference per solver: all WS parameters pinned, shares that solver's Step 1 cache")
     plan.append("depth mode and layers: the base scenario's own (hyp5_layer_depths.py tests fixed vs free)")
     return hc.execute(tag=TAG, cfg=cfg, names=names, args=args, extra=extra, plan_lines=plan,
                       row_info=info, extra_columns=SUMMARY_COLUMNS)

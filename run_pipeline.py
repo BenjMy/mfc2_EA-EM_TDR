@@ -1847,6 +1847,9 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     # grid, same convention already used there for alpha/beta.
     GAMMA = PARAM_GRID["gamma"][0]
 
+    if k_selection is None:                       # CLI > scenario field > global (resolve_k_selection)
+        k_selection = getattr(cfg, "k_selection", None)
+
     # --quick: one alpha + one forward model (after the --beta/--gamma
     # overrides so those still apply). PARAM_GRID feeds the cache
     # fingerprint, so a quick run can never reuse a full-grid cache.

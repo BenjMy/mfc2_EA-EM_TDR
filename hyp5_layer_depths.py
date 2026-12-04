@@ -17,7 +17,7 @@ side by side.
 ``--em-method`` accepts lbfgsb (default), rope and base; ``lbfgsbfix`` is NOT offered because it forces
 ``fixed_depths = true`` and would cancel the factor under test.
 
-Per mode: one calibrated scenario and one K = 0 reference (all four WS parameters pinned; shares the
+Per mode: one calibrated scenario and one n_free = 0 reference (all four WS parameters pinned; shares the
 mode's Step 1 cache). Step 1 depends on the depth mode, so each mode has its OWN cache / run folder.
 
 Usage
@@ -60,7 +60,7 @@ K0_NAMES = tuple(k0_name(m) for m in DEPTH_MODES)
 
 def build_config(base_raw: dict, modes: list[str], out_dir: str, base: str,
                  fast: bool = False, with_k0: bool = True) -> dict:
-    """One parent (copy of the base) + one child per depth mode (+ its K = 0 reference)."""
+    """One parent (copy of the base) + one child per depth mode (+ its n_free = 0 reference)."""
     unknown = [m for m in modes if m not in DEPTH_MODES]
     if unknown:
         raise ValueError(f"unknown depth mode(s) {unknown}; choose from {list(DEPTH_MODES)}")
@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     if "free" in modes and getattr(args, "em_method", "lbfgsb") != "rope":
         plan.append("NOTE: L-BFGS-B with FREE depths is 2-7 x slower than with fixed depths (em_options.py)")
     if not args.no_k0:
-        plan.append("K = 0 reference per mode: all WS parameters pinned, shares that mode's Step 1 cache")
+        plan.append("n_free = 0 reference per mode: all WS parameters pinned, shares that mode's Step 1 cache")
     return hc.execute(tag=TAG, cfg=cfg, names=names, args=args, extra=extra, plan_lines=plan,
                       row_info=info, extra_columns=SUMMARY_COLUMNS)
 
