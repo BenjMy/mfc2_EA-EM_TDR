@@ -1,6 +1,6 @@
 {
   "mfc2_real_synthetic_mirror": {
-    "description": "Synthetic twin of the real MFC2 deployment: real EM survey dates/point-count asymmetry (incl. the degraded 15/12/2020 epoch) and real 24-station TDR coordinates at 15/30 cm, with known ground truth for scoring. Waxman-Smits sigma_s truth: constant.",
+    "description": "Synthetic twin of the real MFC2 deployment: a subset of the real EM survey dates (default Aug-20, Feb-21, Aug-21, Dec-21), a regular EM grid identical in every epoch and TDR stations at 15/30 cm, with known ground truth for scoring. Waxman-Smits truth: anomaly (sigma_s+sigma_w); SMC anomaly amp 0.12.",
     "output_dir": "mfc2_outputs/mfc2_real_synthetic_mirror",
     "data_source": "real",
     "em_data_dir": "mfc2_synthetic/EMI_MFC2_synthetic",
@@ -33,8 +33,7 @@
         "L-BFGS-B"
       ],
       "forwardModel": [
-        "CS",
-        "FSlin"
+        "CS"
       ]
     },
     "alpha_range_log": [

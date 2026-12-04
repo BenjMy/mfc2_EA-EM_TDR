@@ -1557,7 +1557,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
          gamma: float | None = None,
          probe_xyz_file: str | None = None,
          xy_render_mode: str = "scatter",
-         theta_limits: str = "zero_p98",
+         theta_limits: str = "percentile",
          full_range_gradient: bool | None = None,
          xy_z_blend: float | None = None,
          invert_z_gradient: bool | None = None,
@@ -5469,16 +5469,15 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--xy-render-mode", default="scatter", choices=["scatter", "imshow"],
-        help="Rendering for XY plan-view plots (2-D mode only). 'scatter' "
-             "(default) draws one square per measurement point; 'imshow' "
-             "interpolates onto a smooth raster (scipy.griddata).",
+        help="Ignored for the XY water-content maps: they are always drawn as "
+             "binned-pixel imshow rasters (automatic pixel size).",
     )
     parser.add_argument(
-        "--theta-limits", default="zero_p98", choices=["zero_p98", "percentile"],
-        help="Colour limits of the water-content (theta) maps. 'zero_p98' "
-             "(default): 0 to the 98th percentile, per figure. 'percentile': "
-             "2nd to 98th percentile of the data rounded to whole %%VWC, shared "
-             "by the inverted and the ground-truth figures (synthetic runs).",
+        "--theta-limits", default="percentile", choices=["percentile", "zero_p98"],
+        help="Colour limits of the water-content (theta) maps. 'percentile' "
+             "(default): 10th to 90th percentile of the data rounded to whole "
+             "%%VWC, shared by the inverted and the ground-truth figures "
+             "(synthetic runs). 'zero_p98': 0 to the 98th percentile, per figure.",
     )
     parser.add_argument(
         "--em-unit", default=None, choices=["ppm", "ppt"],

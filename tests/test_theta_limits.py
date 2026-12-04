@@ -1,4 +1,4 @@
-"""theta colour limits: historical 0..p98 default, optional percentile mode, shared truth/inverted scale."""
+"""theta colour limits: 10th-90th percentile default, optional 0..p98 mode, shared truth/inverted scale."""
 import inspect
 
 import numpy as np
@@ -11,7 +11,12 @@ def test_zero_p98_matches_historical_formula():
     rng = np.random.default_rng(0)
     th = rng.uniform(12, 33, size=(2, 50, 3))
     old = max(5.0, np.ceil(float(np.nanpercentile(th, 98)) / 5) * 5)
-    assert pwc._theta_color_limits([th]) == (0.0, old)
+    assert pwc._theta_color_limits([th], "zero_p98") == (0.0, old)
+
+
+def test_default_is_the_10_90_percentile():
+    th = np.linspace(0.0, 100.0, 1001)
+    assert pwc._theta_color_limits([th]) == (10.0, 90.0)
 
 
 def test_percentile_follows_the_data():
@@ -43,4 +48,4 @@ def test_pipeline_plotters_accept_limits():
     for fn in (pwc.plot_from_pipeline, pwc.plot_truth_from_pipeline):
         params = inspect.signature(fn).parameters
         assert {"theta_limits", "theta_vmin", "theta_vmax"} <= set(params)
-        assert params["theta_limits"].default == "zero_p98"       # default unchanged
+        assert params["theta_limits"].default == "percentile"

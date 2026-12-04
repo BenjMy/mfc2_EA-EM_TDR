@@ -163,7 +163,7 @@ def _kw(tmp_path, data_source, **over):
               output_model_dir=str(tmp_path / "om"), scenario_name="sc", timelapse=True,
               xy_render_mode="scatter", window_m=3.0, theta_true_realization="TRUE",
               realization_index=1, cond_ranges="CR", coils_list=["HCP05"],
-              forward_model="FSlin")
+              forward_model="FSlin", theta_limits="zero_p98")   # dummy strings: no limits to compute
     kw.update(over)
     return kw
 
@@ -228,3 +228,16 @@ def test_step6_synthetic_failures_warn_and_continue(monkeypatch, tmp_path):
     step6_plots.run_step6_water_content(rep, **_kw(tmp_path, "synthetic"))
     assert any("[STEP 6][WARN] plot_truth_from_pipeline failed: boom" in l for l in rep.lines)
     assert "err" in seen and any("synthetic_time_lapse_ec.npy' not found" in l for l in rep.lines)
+
+
+def test_step6_default_limits_are_the_shared_percentile_scale(monkeypatch, tmp_path):
+    """theta_limits defaults to 'percentile': one 10-90 % scale pooled over calculated and truth."""
+    import inspect
+    assert inspect.signature(step6_plots.run_step6_water_content).parameters["theta_limits"].default == "percentile"
+    seen = _stub_pwc(monkeypatch)
+    calc = np.linspace(10.0, 30.0, 400)                    # % vol, as _extract_theta_calc returns
+    monkeypatch.setattr(step6_plots.pwc, "_extract_theta_calc", lambda sel: calc)
+    kw = _kw(tmp_path, "synthetic", theta_limits="percentile", theta_true_realization=calc / 100.0)    # truth in m3/m3
+    step6_plots.run_step6_water_content(FakeReporter(), **kw)
+    assert (seen["main"]["theta_vmin"], seen["main"]["theta_vmax"]) == (12.0, 28.0)
+    assert (seen["truth"]["theta_vmin"], seen["truth"]["theta_vmax"]) == (12.0, 28.0)

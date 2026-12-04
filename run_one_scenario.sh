@@ -216,15 +216,14 @@ Probe placement and XY plot rendering:
                           --swc-depths for BOTH 1-D and 2-D mode -- each
                           row becomes one probe at its literal (x, y, z).
       --xy-render-mode {scatter,imshow}
-                          Rendering for XY plan-view plots (2-D mode only).
-                          'scatter' (default) draws one square per
-                          measurement point; 'imshow' interpolates onto a
-                          smooth raster (scipy.griddata).
-      --theta-limits {zero_p98,percentile}
+                          Ignored for the XY water-content maps: they are
+                          always binned-pixel imshow rasters (automatic
+                          pixel size).
+      --theta-limits {percentile,zero_p98}
                           Colour limits of the water-content maps.
-                          'zero_p98' (default): 0 to the 98th percentile.
-                          'percentile': 2nd-98th percentile of the data,
-                          shared by inverted and ground-truth figures.
+                          'percentile' (default): 10th-90th percentile of
+                          the data, shared by inverted and ground-truth
+                          figures. 'zero_p98': 0 to the 98th percentile.
 
 SWC / TDR sensor options (override the scenario JSON's sensor network):
       --num-swc-positions N

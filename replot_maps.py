@@ -5,11 +5,16 @@ from its saved ``output_model/maps.nc``, WITHOUT re-running any inversion.
 
 Used by ``hyp*.py --plot-map`` (see hyp_common.py); also usable directly:
 
-    python replot_maps.py <map run folder> [--window-m 3.0] [--theta-limits zero_p98]
+    python replot_maps.py <map run folder> [--window-m 3.0] [--theta-limits percentile]
+                          [--depths0 0.225 [...] [--gt-dir DIR]]
 
-Figures go to ``<run folder>/replot/`` (the originals are never overwritten):
-    water_content_xy_<scenario>.png               one square per point (NaN cells not drawn)
-    water_content_xy_<scenario>_imshow_binned.png per-pixel mean, empty pixels blank
+Figures go to ``<run folder>/replot/`` (the originals are never overwritten). All are regular
+pixel grids (per-pixel mean of the points, empty pixels blank, automatic pixel size):
+    water_content_xy_<scenario>_imshow_binned.png      mean over the layers, one panel per survey
+    water_content_xy_<scenario>_imshow_binned_L<l>.png one file per layer l (own colour scale)
+With ``--depths0`` (the layer interface depths of the scenario) the layer x survey grids of
+plots/layer_grids.py are written too (``water_content_xy_<scenario>_layers*.png``, XZ sections,
+truth / error maps when ``--gt-dir`` is given).
 """
 from __future__ import annotations
 
@@ -23,6 +28,8 @@ import numpy as np
 
 import maps_export as mx
 from plot_water_content import _theta_color_limits, plot_water_content_xy_timelapse
+from plots import layer_grids as _lg
+from plots.synthetic_truth import THETA_CMAP
 
 
 def latest_map_run(output_dir: str, scenario: str) -> str | None:
@@ -86,7 +93,7 @@ def load_probe_xy(coord_file: str | None) -> tuple[np.ndarray, np.ndarray] | Non
 
 
 def replot_map_run(run_dir: str, scenario: str, window_m: float | None = None,
-                   theta_limits: str = "zero_p98", em_dir: str | None = None,
+                   theta_limits: str = "percentile", em_dir: str | None = None,
                    coord_file: str | None = None) -> list[str]:
     """Redraw the XY time-lapse maps of one map run; returns the written PNG paths.
 
@@ -116,18 +123,24 @@ def replot_map_run(run_dir: str, scenario: str, window_m: float | None = None,
         else:
             print(f"[plot-map] WARNING: no probe of {coord_file} lies within {pad:.0f} m of the "
                   "survey points (different coordinate frame?): probe markers skipped")
-    plot_water_content_xy_timelapse(**common)
-    written = [os.path.join(out_dir, f"water_content_xy_{scenario}.png")]
-    if window_m:
-        plot_water_content_xy_timelapse(**common, render_mode="imshow", interp_method="mean",
-                                        window_m=window_m, min_grid_res=4,
-                                        filename_suffix="_imshow_binned")
-        written.append(os.path.join(out_dir, f"water_content_xy_{scenario}_imshow_binned.png"))
+    common["cmap"] = THETA_CMAP
+    pixel = _lg.auto_pixel_size(x, y, [np.isfinite(theta[t]).any(axis=-1) for t in range(theta.shape[0])],
+                                window_m)
+    print(f"[plot-map] automatic pixel size {pixel:g} m")
+    binned = dict(render_mode="imshow", interp_method="mean", pixel_size_m=pixel, min_grid_res=4)
+    plot_water_content_xy_timelapse(**common, **binned, filename_suffix="_imshow_binned")
+    written = [os.path.join(out_dir, f"water_content_xy_{scenario}_imshow_binned.png")]
+    if theta.ndim == 3:                          # one time-lapse per layer, own colour scale
+        for l in range(theta.shape[2]):
+            lo, hi = _theta_color_limits([theta[:, :, l]], theta_limits)
+            plot_water_content_xy_timelapse(**{**common, "theta_vmin": lo, "theta_vmax": hi}, **binned,
+                                            layer_index=l, filename_suffix=f"_imshow_binned_L{l}")
+            written.append(os.path.join(out_dir, f"water_content_xy_{scenario}_imshow_binned_L{l}.png"))
     return written
 
 
 def replot_layer_grids(run_dir: str, scenario: str, depths0, window_m: float | None = None,
-                       theta_limits: str = "zero_p98", em_dir: str | None = None,
+                       theta_limits: str = "percentile", em_dir: str | None = None,
                        coord_file: str | None = None, gt_dir: str | None = None) -> list[str]:
     """Layer x survey grids (plots/layer_grids.py) of one map run, from ``maps.nc``.
 
@@ -185,13 +198,22 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("run_dir", help="a '<NNNN>_<scenario>_map' run folder")
     ap.add_argument("--scenario", default=None, help="name used in titles/files (default: from the folder name)")
-    ap.add_argument("--window-m", type=float, default=3.0, help="pixel = 2 x window_m for the binned map (0 = skip it)")
-    ap.add_argument("--theta-limits", default="zero_p98", choices=["zero_p98", "percentile"])
+    ap.add_argument("--window-m", type=float, default=3.0,
+                    help="smallest pixel = 2 x window_m; the pixel then grows until the surveyed area has no holes")
+    ap.add_argument("--theta-limits", default="percentile", choices=["percentile", "zero_p98"],
+                    help="percentile = 10th-90th percentile (default); zero_p98 = 0 to the 98th")
+    ap.add_argument("--depths0", type=float, nargs="+", default=None,
+                    help="layer interface depths [m] of the scenario (e.g. 0.225): also write the layer x survey grids")
+    ap.add_argument("--gt-dir", default=None, help="synthetic mirror ground_truth_dir (adds truth / error maps; needs --em-dir)")
     ap.add_argument("--em-dir", default=None, help="EM survey folder (epoch dates in the panel titles)")
     ap.add_argument("--coord-file", default=None, help="sensor coordinates CSV (probe markers)")
     a = ap.parse_args(argv)
     scen = a.scenario or re.sub(r"^\d+_|_map$", "", os.path.basename(os.path.normpath(a.run_dir)))
-    for p in replot_map_run(a.run_dir, scen, a.window_m or None, a.theta_limits, a.em_dir, a.coord_file):
+    paths = replot_map_run(a.run_dir, scen, a.window_m or None, a.theta_limits, a.em_dir, a.coord_file)
+    if a.depths0:
+        paths += replot_layer_grids(a.run_dir, scen, a.depths0, a.window_m or None, a.theta_limits,
+                                    a.em_dir, a.coord_file, a.gt_dir)
+    for p in paths:
         print(p)
     return 0
 

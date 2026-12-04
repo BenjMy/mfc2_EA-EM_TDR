@@ -30,8 +30,13 @@ def test_latest_map_run_picks_highest_number(tmp_path):
 def test_replot_writes_pngs(tmp_path):
     run = _fake_run(str(tmp_path), 1, "scn")
     out = rm.replot_map_run(run, "scn", window_m=3.0)
-    assert len(out) == 2 and all(os.path.getsize(p) > 0 for p in out)
+    # layer-mean binned map + one time-lapse per layer (3 layers); no scatter figure any more
+    assert len(out) == 1 + 3 and all(os.path.getsize(p) > 0 for p in out)
     assert all(os.path.dirname(p) == os.path.join(run, "replot") for p in out)
+    names = [os.path.basename(p) for p in out]
+    assert names[0] == "water_content_xy_scn_imshow_binned.png"
+    assert names[1:] == [f"water_content_xy_scn_imshow_binned_L{l}.png" for l in range(3)]
+    assert not os.path.exists(os.path.join(run, "replot", "water_content_xy_scn.png"))
 
 
 def test_load_probe_xy_real_style_file(tmp_path):
@@ -82,5 +87,16 @@ def test_stage_full_is_alias_of_none_and_help_renders(capsys):
 def test_replot_layer_grids_without_truth(tmp_path):
     run = _fake_run(str(tmp_path), 1, "scn", nt=2, nl=3)
     out = rm.replot_layer_grids(run, "scn", [0.2, 0.5], window_m=3.0)
-    assert len(out) == 4 and all(os.path.getsize(p) > 0 for p in out)     # theta: (XY + XZ) x 2
+    assert len(out) == 2 and all(os.path.getsize(p) > 0 for p in out)     # theta: XY + XZ, no interp
+    assert not any("interp" in p for p in out)
     assert all(os.path.dirname(p) == os.path.join(run, "replot") for p in out)
+
+
+def test_cli_depths0_writes_layer_grids_too(tmp_path, capsys):
+    run = _fake_run(str(tmp_path), 1, "scn", nt=2, nl=2)
+    assert rm.main([run, "--depths0", "0.3"]) == 0
+    printed = capsys.readouterr().out
+    assert "water_content_xy_scn_layers.png" in printed
+    assert "water_content_xy_scn_imshow_binned_L1.png" in printed
+    assert rm.main([run]) == 0
+    assert "_layers.png" not in capsys.readouterr().out

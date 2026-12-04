@@ -58,7 +58,8 @@ def test_write_all_with_truth_and_per_layer_rmse(tmp_path, monkeypatch):
         theta_calc=calc, theta_true=truth, theta_std=calc * 0.1, cv_map=calc * 0.1,
         depths0=DEPTHS, x_transect=x, utm_x=x, utm_y=y, out_dir=str(tmp_path),
         scenario_name="s", window_m=3.0)
-    assert len(paths) == 26 and all((tmp_path / p).is_file() for p in paths)   # (6 XY + 6 XZ + rmse_time) x 2
+    assert len(paths) == 13 and all((tmp_path / p).is_file() for p in paths)   # 6 XY + 6 XZ + rmse_time
+    assert not any("interp" in p for p in paths)
     assert "RMSE 2.00" in seen["_error.png"]["row_labels"][2]
     assert "bias +3.00" in seen["_abs_error.png"]["row_labels"][3]
     assert seen[".png"]["vmin"] == seen["_truth.png"]["vmin"]
@@ -68,8 +69,7 @@ def test_real_data_no_truth_and_1d(tmp_path):
     x, y, calc, _ = _field(nt=1)
     paths = lg.write_layer_grids(theta_calc=calc[0], depths0=DEPTHS, x_transect=x,
                                  out_dir=str(tmp_path), scenario_name="s")
-    assert [p.rsplit("/", 1)[1] for p in paths] == ["water_content_xz_s_layers.png",
-                                                   "water_content_xz_s_layers_interp.png"]
+    assert [p.rsplit("/", 1)[1] for p in paths] == ["water_content_xz_s_layers.png"]
 
 
 def test_shape_mismatch_truth_is_skipped(tmp_path):
@@ -78,7 +78,7 @@ def test_shape_mismatch_truth_is_skipped(tmp_path):
     paths = lg.write_layer_grids(theta_calc=calc, theta_true=truth[:2], depths0=DEPTHS,
                                  x_transect=x, out_dir=str(tmp_path), scenario_name="s",
                                  log=log.append)
-    assert len(paths) == 2 and "truth shape" in log[0]
+    assert len(paths) == 1 and "truth shape" in log[0]
 
 
 def test_footprints(tmp_path):
@@ -97,19 +97,55 @@ def test_step6g_writes_and_never_raises(tmp_path):
               scenario_name="s", window_m=3.0)
     rep = FakeReporter()
     np.save(tmp_path / "ws_params.npy", np.tile([0.5, 2.0, 100.0, 100.0], (4, 1)))
-    assert len(step6_plots.run_step6g_layer_grids(rep, **kw)) == 28       # + ws_params xy, xz
+    assert len(step6_plots.run_step6g_layer_grids(rep, **kw)) == 15       # + ws_params xy, xz
     assert rep.ended == ["Step 6g"]
     kw["utm_x"] = x[:-1]
     assert step6_plots.run_step6g_layer_grids(rep, **kw) == []
     assert any("[STEP 6g][WARN]" in line for line in rep.lines)
 
 
-def test_interpolation_keeps_gaps_blank():
-    x, y = np.array([0.0, 1.0, 0.0, 1.0, 10.0]), np.array([0.0, 0.0, 1.0, 1.0, 0.0])
-    grid, _ = lg.interpolate_xy(x, y, np.full(5, 2.0), max_gap=1.0, n=21)
-    assert grid[0, 0] == 2.0 and np.isnan(grid[0, 10])             # x = 5 is 4 m from any point
-    line = lg.interpolate_x([0, 1, 10], [1.0, 3.0, 5.0], np.array([0.5, 5.0]), max_gap=1.0)
-    assert line[0] == 2.0 and np.isnan(line[1])
+def _tracks(spacing, length=100.0, step=1.0, n=8):
+    xs, ys = [], []
+    for k in range(n):
+        xx = np.arange(0.0, length, step)
+        xs += list(xx)
+        ys += [k * spacing] * len(xx)
+    return np.array(xs), np.array(ys)
+
+
+def test_auto_pixel_follows_track_spacing():
+    # thin parallel tracks: the pixel must grow to the track spacing so no row of pixels is empty
+    for spacing in (6.0, 10.0):
+        x, y = _tracks(spacing)
+        p = lg.auto_pixel_size(x, y, window_m=1.0)
+        assert spacing - 1.5 <= p <= spacing + 2.0
+        grid, _, counts = lg._bin_stats_to_grid(x, y, np.ones_like(x), stat="mean",
+                                                pixel_size_m=p, min_grid_res=4)
+        assert (counts > 0).mean() >= 0.9
+
+
+def test_auto_pixel_dense_points_and_caps():
+    rng = np.random.default_rng(0)
+    x, y = rng.uniform(0, 50, 4000), rng.uniform(0, 50, 4000)
+    assert lg.auto_pixel_size(x, y, window_m=0.5) <= 4.0           # dense cloud: small pixel
+    x, y = _tracks(100.0, n=4)
+    assert lg.auto_pixel_size(x, y, window_m=1.0, max_pixel_m=12.0) == 12.0   # never beyond the cap
+
+
+def test_auto_pixel_uses_the_worst_survey_and_survives_degenerate_input():
+    x, y = _tracks(5.0)
+    dense = np.ones(x.size, bool)
+    sparse = np.zeros(x.size, bool)
+    sparse[::7] = True                                              # a thin survey needs a larger pixel
+    p_all = lg.auto_pixel_size(x, y, [dense], window_m=1.0)
+    p_both = lg.auto_pixel_size(x, y, [dense, sparse], window_m=1.0)
+    assert p_both >= p_all
+    assert lg.auto_pixel_size(np.arange(10.0), np.zeros(10), window_m=1.0) >= lg.MIN_PIXEL_M   # collinear
+    assert lg.auto_pixel_size(x, y, [np.zeros(x.size, bool)], window_m=1.0) >= lg.MIN_PIXEL_M  # no data
+
+
+def test_no_interpolation_helpers_left():
+    assert not hasattr(lg, "interpolate_xy") and not hasattr(lg, "interpolate_x")
 
 
 def test_load_ws_params_prefers_localized(tmp_path):

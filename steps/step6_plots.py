@@ -261,7 +261,7 @@ def run_step6_water_content(reporter, *, mode, data_source, selected_output, x_t
                             output_dir, output_model_dir, scenario_name, timelapse,
                             xy_render_mode, window_m, theta_true_realization,
                             realization_index, cond_ranges, coils_list, forward_model,
-                            theta_limits="zero_p98"):
+                            theta_limits="percentile"):
     """STEP 6: water-content XZ (always) / XY (2-D) maps; synthetic runs add the truth maps,
     calculated-vs-truth MAE/RMSE maps (metrics logged to the report) and the initial-model-vs-truth
     EC_bulk / ECa diagnostics. Opens "Step 6"; the caller closes it after Steps 6b-6e.
@@ -497,7 +497,7 @@ def run_step6f_swc_uncertainty(reporter, *, models_clean, ranking, member_fits,
 def run_step6g_layer_grids(reporter, *, selected_output, theta_true, depths0, x_transect,
                            utm_x, utm_y, em_fnames, probe_x_coords, probe_x_coords_utm,
                            probe_y_coords_utm, probe_depths, output_dir, output_model_dir,
-                           scenario_name, window_m, theta_limits="zero_p98", gt_dir=None):
+                           scenario_name, window_m, theta_limits="percentile", gt_dir=None):
     """STEP 6g: layer x survey grids of theta, truth, error and uncertainty
     (``plots/layer_grids.py``). Runs after Step 6f because it reads ``theta_std_total.npy``.
     Diagnostic only: never raises.  Returns the list of written paths.

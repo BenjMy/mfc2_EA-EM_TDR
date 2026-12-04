@@ -151,17 +151,19 @@ def _hatch_low_coverage_xy(
 
 _COVERAGE_STYLES = ("alpha", "hatch", "none")
 _THETA_LIMIT_MODES = ("zero_p98", "percentile")
+THETA_PERCENTILES = (10.0, 90.0)     # default colour range of the theta maps
+THETA_CMAP = "turbo_r"                # red = dry, blue = wet
 
 
-def _theta_color_limits(arrays, mode: str = "zero_p98",
-                        percentiles: tuple[float, float] = (2.0, 98.0)) -> tuple[float, float]:
+def _theta_color_limits(arrays, mode: str = "percentile",
+                        percentiles: tuple[float, float] = THETA_PERCENTILES) -> tuple[float, float]:
     """
     Colour limits (vmin, vmax) in %VWC pooled over ``arrays`` (None entries skipped).
 
-    ``"zero_p98"`` (default, the historical behaviour): 0 to the 98th percentile
-    rounded up to a multiple of 5 (at least 5). ``"percentile"``: the
-    ``percentiles`` (default 2 and 98) rounded outwards to whole %VWC, so the
-    colour range follows the data instead of starting at 0.
+    ``"percentile"`` (default): the ``percentiles`` (default 10 and 90) rounded
+    outwards to whole %VWC, so the colour range follows the data instead of
+    starting at 0. ``"zero_p98"`` (the former default): 0 to the 98th percentile
+    rounded up to a multiple of 5 (at least 5).
     """
     if mode not in _THETA_LIMIT_MODES:
         raise ValueError(f"theta_limits must be one of {_THETA_LIMIT_MODES}, got {mode!r}.")
@@ -267,7 +269,7 @@ def _plot_xz_panel(
     theta_vmax: float = 45.0,
     cv_threshold: float = 100.0,
     coverage_threshold: float = 0.0,
-    cmap: str = "Blues",
+    cmap: str = THETA_CMAP,
     title: str = "",
     show_xlabel: bool = True,
     show_ylabel: bool = True,
@@ -310,7 +312,7 @@ def _plot_xz_panel(
     ax.tick_params(labelsize=7)
 
     if show_colorbar and cbar_ax is not None:
-        cbar = plt.colorbar(sm, cax=cbar_ax)
+        cbar = plt.colorbar(sm, cax=cbar_ax, extend="both")
         cbar.set_label(value_label, fontsize=8)
         cbar.ax.tick_params(labelsize=7)
 
@@ -502,7 +504,7 @@ def _plot_xy_panel(
     utm_y: np.ndarray,             # (n_points,) UTM northing [m]
     theta_vmin: float = 0.0,
     theta_vmax: float = 45.0,
-    cmap: str = "Blues",
+    cmap: str = THETA_CMAP,
     title: str = "",
     show_xlabel: bool = True,
     show_ylabel: bool = True,
@@ -676,7 +678,7 @@ def _plot_xy_panel(
     ax.set_aspect("equal", adjustable="box")
 
     if show_colorbar and cbar_ax is not None:
-        cbar = plt.colorbar(sc, cax=cbar_ax)
+        cbar = plt.colorbar(sc, cax=cbar_ax, extend="both")
         cbar.set_label(cbar_label, fontsize=8)
         cbar.ax.tick_params(labelsize=7)
 
@@ -699,7 +701,7 @@ def plot_water_content_section(
     theta_vmax: float = 45.0,
     cv_threshold: float = 100.0,
     coverage_threshold: float = 0.0,
-    cmap: str = "Blues",
+    cmap: str = THETA_CMAP,
     title: str = "Soil Water Content",
     output_path: str | None = None,
     dpi: int = 150,
@@ -759,7 +761,7 @@ def plot_water_content_timelapse(
     theta_vmax: float = 45.0,
     cv_threshold: float = 100.0,
     coverage_threshold: float = 0.0,
-    cmap: str = "Blues",
+    cmap: str = THETA_CMAP,
     n_cols: int = 2,
     output_dir: str = ".",
     scenario_name: str = "scenario",
@@ -815,7 +817,7 @@ def plot_water_content_timelapse(
         fig.add_subplot(gs[row, col]).set_visible(False)
 
     if sm_ref is not None:
-        cbar = fig.colorbar(sm_ref, cax=cbar_ax)
+        cbar = fig.colorbar(sm_ref, cax=cbar_ax, extend="both")
         cbar.set_label("θ (% vol.)", fontsize=9)
         cbar.ax.tick_params(labelsize=8)
 
@@ -856,7 +858,7 @@ def plot_water_content_xy(
     layer_index: int | None = None,
     theta_vmin: float = 0.0,
     theta_vmax: float = 45.0,
-    cmap: str = "Blues",
+    cmap: str = THETA_CMAP,
     title: str = "Soil Water Content — Plan View (XY)",
     output_path: str | None = None,
     dpi: int = 150,
@@ -1011,7 +1013,7 @@ def plot_water_content_xy_timelapse(
     layer_index: int | None = None,
     theta_vmin: float = 0.0,
     theta_vmax: float = 45.0,
-    cmap: str = "Blues",
+    cmap: str = THETA_CMAP,
     n_cols: int | None = None,
     output_dir: str = ".",
     scenario_name: str = "scenario",
@@ -1125,7 +1127,7 @@ def plot_water_content_xy_timelapse(
         sc_ref = sc
 
     if sc_ref is not None:
-        cbar = fig.colorbar(sc_ref, ax=axes_list, shrink=0.55, aspect=22, fraction=0.04, pad=0.015)
+        cbar = fig.colorbar(sc_ref, ax=axes_list, shrink=0.55, aspect=22, fraction=0.04, pad=0.015, extend="both")
         cbar.set_label("θ (% vol.)", fontsize=8)
         cbar.ax.tick_params(labelsize=7)
 
@@ -1158,6 +1160,43 @@ def plot_water_content_xy_timelapse(
 # Public: single-epoch XY mean / min / max (+coverage) binned-stats figure
 # ---------------------------------------------------------------------------
 
+def _xy_masks(theta, n_points: int) -> list[np.ndarray]:
+    """Per-survey boolean masks (which points hold a value) of a theta array shaped
+    (n_time, n_pts, n_layers), (n_pts, n_layers), (n_time, n_pts) or (n_pts,)."""
+    th = np.asarray(theta, dtype=float)
+    if th.ndim == 3:
+        return [np.isfinite(th[t]).any(axis=-1) for t in range(th.shape[0])]
+    if th.ndim == 2 and th.shape[0] != n_points and th.shape[1] == n_points:
+        return [np.isfinite(th[t]) for t in range(th.shape[0])]
+    return [np.isfinite(th).reshape(n_points, -1).any(axis=-1)]
+
+
+def _write_xy_binned(theta, utm_x, utm_y, *, timelapse, survey_labels, vmin, vmax, output_dir,
+                     scenario_name, probe_utm_x, probe_utm_y, window_m, title) -> str:
+    """The one XY plan-view figure of a run: ``water_content_xy_<scenario>_imshow_binned.png``,
+    pixel = mean of the points inside it (no interpolation), pixel size automatic
+    (``plots.layer_grids.auto_pixel_size``). Returns the path."""
+    from plots.layer_grids import auto_pixel_size      # lazy: layer_grids imports this module
+    pixel = auto_pixel_size(utm_x, utm_y, _xy_masks(theta, len(utm_x)), window_m)
+    print(f"[PLOT] XY binned map: automatic pixel size {pixel:g} m")
+    theta = np.asarray(theta, dtype=float)
+    path = os.path.join(output_dir, f"water_content_xy_{scenario_name}_imshow_binned.png")
+    if timelapse and theta.ndim == 3:
+        plot_water_content_xy_timelapse(
+            theta_calc=theta, utm_x=utm_x, utm_y=utm_y, survey_labels=survey_labels,
+            theta_vmin=vmin, theta_vmax=vmax, output_dir=output_dir, scenario_name=scenario_name,
+            probe_utm_x=probe_utm_x, probe_utm_y=probe_utm_y, render_mode="imshow",
+            interp_method="mean", pixel_size_m=pixel, min_grid_res=4,
+            filename_suffix="_imshow_binned")
+    else:
+        plot_water_content_xy(
+            theta_calc=theta[0] if theta.ndim == 3 else theta, utm_x=utm_x, utm_y=utm_y,
+            theta_vmin=vmin, theta_vmax=vmax, title=title, output_path=path,
+            probe_utm_x=probe_utm_x, probe_utm_y=probe_utm_y, render_mode="imshow",
+            interp_method="mean", pixel_size_m=pixel, min_grid_res=4)
+    return path
+
+
 def plot_water_content_xy_stats(
     theta_calc: np.ndarray,   # (n_points, n_layers) or (n_points,) % vol.
     utm_x: np.ndarray,
@@ -1165,7 +1204,7 @@ def plot_water_content_xy_stats(
     layer_index: int | None = None,
     theta_vmin: float = 0.0,
     theta_vmax: float = 45.0,
-    cmap: str = "Blues",
+    cmap: str = THETA_CMAP,
     title: str = "Soil Water Content — Plan View (XY)",
     output_path: str | None = None,
     dpi: int = 150,
@@ -1334,7 +1373,7 @@ def plot_water_content_paired(
     cv_threshold: float = 30.0,
     cv_vmax: float = 150.0,
     coverage_threshold: float = 0.0,
-    cmap_theta: str = "Blues",
+    cmap_theta: str = THETA_CMAP,
     output_dir: str = ".",
     scenario_name: str = "scenario",
     dpi: int = 150,
@@ -1487,18 +1526,18 @@ def plot_from_pipeline(
     window_m: float | None = None,
     xy_imshow_extra: bool = True,
     probe_ids: Sequence[str] | None = None,
-    theta_limits: str = "zero_p98",
+    theta_limits: str = "percentile",
     theta_vmin: float | None = None,
     theta_vmax: float | None = None,
 ) -> None:
     """
     Render all water-content figures from pipeline output.
 
-    theta_limits : {"zero_p98", "percentile"}
+    theta_limits : {"percentile", "zero_p98"}
         Colour limits of the θ maps when ``theta_vmin``/``theta_vmax`` are not
-        given: ``"zero_p98"`` (default) = 0 to the 98th percentile (rounded up to
-        5); ``"percentile"`` = 2nd to 98th percentile rounded outwards to whole
-        %VWC. See ``_theta_color_limits``.
+        given: ``"percentile"`` (default) = 10th to 90th percentile rounded
+        outwards to whole %VWC; ``"zero_p98"`` = 0 to the 98th percentile
+        (rounded up to 5). See ``_theta_color_limits``.
     theta_vmin, theta_vmax : float or None
         Explicit limits (e.g. shared with the truth figures); override
         ``theta_limits``. If only ``theta_vmax`` is given, ``theta_vmin`` is 0.
@@ -1662,95 +1701,13 @@ def plot_from_pipeline(
     # XY plots (only when UTM coords are available — 2-D mode)
     # -----------------------------------------------------------------------
     if has_utm:
-        if timelapse and theta_calc.ndim == 3:
-            plot_water_content_xy_timelapse(
-                theta_calc=theta_calc,
-                utm_x=utm_x, utm_y=utm_y,
-                survey_labels=survey_labels,
-                theta_vmin=vmin, theta_vmax=vmax,
-                output_dir=output_dir, scenario_name=scenario_name,
-                probe_utm_x=_probe_utm_x,   # None in 1-D mode, real coords in 2-D
-                probe_utm_y=_probe_utm_y,
-                render_mode=xy_render_mode,
-            )
-        else:
-            tc = theta_calc[0] if theta_calc.ndim == 3 else theta_calc
-            plot_water_content_xy(
-                theta_calc=tc,
-                utm_x=utm_x, utm_y=utm_y,
-                theta_vmin=vmin, theta_vmax=vmax,
-                title=f"Soil Water Content (XY) — {scenario_name}",
-                output_path=os.path.join(
-                    output_dir, f"water_content_xy_{scenario_name}.png"
-                ),
-                probe_utm_x=_probe_utm_x,   # None in 1-D mode, real coords in 2-D
-                probe_utm_y=_probe_utm_y,
-                render_mode=xy_render_mode,
-            )
-
-        # Extra interpolated-raster rendering, in addition to the plot(s)
-        # above -- pixel size from bandwidth_m if given (fixed or LOO-CV
-        # sweep-recommended WS_LOCALIZED_BANDWIDTH), else 2 * window_m.
-        # Skipped if xy_render_mode is already "imshow" (would duplicate
-        # the file just written) or neither bandwidth_m nor window_m was
-        # supplied.
-        if xy_imshow_extra and (bandwidth_m is not None or window_m is not None) and xy_render_mode != "imshow":
-            if timelapse and theta_calc.ndim == 3:
-                plot_water_content_xy_timelapse(
-                    theta_calc=theta_calc,
-                    utm_x=utm_x, utm_y=utm_y,
-                    survey_labels=survey_labels,
-                    theta_vmin=vmin, theta_vmax=vmax,
-                    output_dir=output_dir, scenario_name=scenario_name,
-                    probe_utm_x=_probe_utm_x,
-                    probe_utm_y=_probe_utm_y,
-                    render_mode="imshow", interp_method="linear",
-                    bandwidth_m=bandwidth_m, window_m=window_m,
-                    filename_suffix="_imshow",
-                )
-                # Binned (no interpolation) counterpart: one pixel = mean of
-                # the raw points inside it; empty pixels stay blank. Pixel
-                # size follows bandwidth_m (no 20-pixel floor).
-                plot_water_content_xy_timelapse(
-                    theta_calc=theta_calc,
-                    utm_x=utm_x, utm_y=utm_y,
-                    survey_labels=survey_labels,
-                    theta_vmin=vmin, theta_vmax=vmax,
-                    output_dir=output_dir, scenario_name=scenario_name,
-                    probe_utm_x=_probe_utm_x,
-                    probe_utm_y=_probe_utm_y,
-                    render_mode="imshow", interp_method="mean",
-                    bandwidth_m=bandwidth_m, window_m=window_m, min_grid_res=4,
-                    filename_suffix="_imshow_binned",
-                )
-            else:
-                tc = theta_calc[0] if theta_calc.ndim == 3 else theta_calc
-                plot_water_content_xy(
-                    theta_calc=tc,
-                    utm_x=utm_x, utm_y=utm_y,
-                    theta_vmin=vmin, theta_vmax=vmax,
-                    title=f"Soil Water Content (XY, interpolated) — {scenario_name}",
-                    output_path=os.path.join(
-                        output_dir, f"water_content_xy_{scenario_name}_imshow.png"
-                    ),
-                    probe_utm_x=_probe_utm_x,
-                    probe_utm_y=_probe_utm_y,
-                    render_mode="imshow", interp_method="linear",
-                    bandwidth_m=bandwidth_m, window_m=window_m,
-                )
-                plot_water_content_xy(
-                    theta_calc=tc,
-                    utm_x=utm_x, utm_y=utm_y,
-                    theta_vmin=vmin, theta_vmax=vmax,
-                    title=f"Soil Water Content (XY, binned mean) — {scenario_name}",
-                    output_path=os.path.join(
-                        output_dir, f"water_content_xy_{scenario_name}_imshow_binned.png"
-                    ),
-                    probe_utm_x=_probe_utm_x,
-                    probe_utm_y=_probe_utm_y,
-                    render_mode="imshow", interp_method="mean",
-                    bandwidth_m=bandwidth_m, window_m=window_m, min_grid_res=4,
-                )
+        # Only the binned-pixel imshow map is drawn (no scatter, no interpolation);
+        # xy_render_mode / xy_imshow_extra / bandwidth_m are kept for API compatibility.
+        _write_xy_binned(
+            theta_calc, utm_x, utm_y, timelapse=timelapse, survey_labels=survey_labels,
+            vmin=vmin, vmax=vmax, output_dir=output_dir, scenario_name=scenario_name,
+            probe_utm_x=_probe_utm_x, probe_utm_y=_probe_utm_y, window_m=window_m,
+            title=f"Soil Water Content (XY, binned mean) — {scenario_name}")
 
 
 # ---------------------------------------------------------------------------
@@ -1769,7 +1726,7 @@ def plot_truth_from_pipeline(
     survey_labels: Sequence[str] | None = None,
     theta_vmax: float | None = None,
     theta_vmin: float | None = None,
-    theta_limits: str = "zero_p98",
+    theta_limits: str = "percentile",
     # 2-D mode extras (optional — same as plot_from_pipeline)
     utm_x: np.ndarray | None = None,
     utm_y: np.ndarray | None = None,
@@ -1895,88 +1852,12 @@ def plot_truth_from_pipeline(
     # XY plots (only when UTM coords are available — 2-D mode)
     # -----------------------------------------------------------------------
     if has_utm:
-        if timelapse and theta_true_pct.ndim == 3:
-            plot_water_content_xy_timelapse(
-                theta_calc=theta_true_pct,
-                utm_x=utm_x, utm_y=utm_y,
-                survey_labels=survey_labels,
-                theta_vmin=theta_vmin, theta_vmax=theta_vmax,
-                output_dir=output_dir, scenario_name=truth_scenario_name,
-                probe_utm_x=_probe_utm_x,
-                probe_utm_y=_probe_utm_y,
-                render_mode=xy_render_mode,
-            )
-        else:
-            tc = theta_true_pct[0] if theta_true_pct.ndim == 3 else theta_true_pct
-            plot_water_content_xy(
-                theta_calc=tc,
-                utm_x=utm_x, utm_y=utm_y,
-                theta_vmin=theta_vmin, theta_vmax=theta_vmax,
-                title=f"Soil Water Content (XY) — Ground Truth — {scenario_name}",
-                output_path=os.path.join(
-                    output_dir, f"water_content_xy_{truth_scenario_name}.png"
-                ),
-                probe_utm_x=_probe_utm_x,
-                probe_utm_y=_probe_utm_y,
-                render_mode=xy_render_mode,
-            )
-
-        # Extra interpolated-raster rendering -- see plot_from_pipeline's
-        # identically-named parameters for the rationale.
-        if xy_imshow_extra and (bandwidth_m is not None or window_m is not None) and xy_render_mode != "imshow":
-            if timelapse and theta_true_pct.ndim == 3:
-                plot_water_content_xy_timelapse(
-                    theta_calc=theta_true_pct,
-                    utm_x=utm_x, utm_y=utm_y,
-                    survey_labels=survey_labels,
-                    theta_vmin=theta_vmin, theta_vmax=theta_vmax,
-                    output_dir=output_dir, scenario_name=truth_scenario_name,
-                    probe_utm_x=_probe_utm_x,
-                    probe_utm_y=_probe_utm_y,
-                    render_mode="imshow", interp_method="linear",
-                    bandwidth_m=bandwidth_m, window_m=window_m,
-                    filename_suffix="_imshow",
-                )
-                plot_water_content_xy_timelapse(
-                    theta_calc=theta_true_pct,
-                    utm_x=utm_x, utm_y=utm_y,
-                    survey_labels=survey_labels,
-                    theta_vmin=theta_vmin, theta_vmax=theta_vmax,
-                    output_dir=output_dir, scenario_name=truth_scenario_name,
-                    probe_utm_x=_probe_utm_x,
-                    probe_utm_y=_probe_utm_y,
-                    render_mode="imshow", interp_method="mean",
-                    bandwidth_m=bandwidth_m, window_m=window_m, min_grid_res=4,
-                    filename_suffix="_imshow_binned",
-                )
-            else:
-                tc = theta_true_pct[0] if theta_true_pct.ndim == 3 else theta_true_pct
-                plot_water_content_xy(
-                    theta_calc=tc,
-                    utm_x=utm_x, utm_y=utm_y,
-                    theta_vmin=theta_vmin, theta_vmax=theta_vmax,
-                    title=f"Soil Water Content (XY, interpolated) — Ground Truth — {scenario_name}",
-                    output_path=os.path.join(
-                        output_dir, f"water_content_xy_{truth_scenario_name}_imshow.png"
-                    ),
-                    probe_utm_x=_probe_utm_x,
-                    probe_utm_y=_probe_utm_y,
-                    render_mode="imshow", interp_method="linear",
-                    bandwidth_m=bandwidth_m, window_m=window_m,
-                )
-                plot_water_content_xy(
-                    theta_calc=tc,
-                    utm_x=utm_x, utm_y=utm_y,
-                    theta_vmin=theta_vmin, theta_vmax=theta_vmax,
-                    title=f"Soil Water Content (XY, binned mean) — Ground Truth — {scenario_name}",
-                    output_path=os.path.join(
-                        output_dir, f"water_content_xy_{truth_scenario_name}_imshow_binned.png"
-                    ),
-                    probe_utm_x=_probe_utm_x,
-                    probe_utm_y=_probe_utm_y,
-                    render_mode="imshow", interp_method="mean",
-                    bandwidth_m=bandwidth_m, window_m=window_m, min_grid_res=4,
-                )
+        _write_xy_binned(
+            theta_true_pct, utm_x, utm_y, timelapse=timelapse, survey_labels=survey_labels,
+            vmin=theta_vmin, vmax=theta_vmax, output_dir=output_dir,
+            scenario_name=truth_scenario_name, probe_utm_x=_probe_utm_x,
+            probe_utm_y=_probe_utm_y, window_m=window_m,
+            title=f"Soil Water Content (XY, binned mean) — Ground Truth — {scenario_name}")
 
 
 # ---------------------------------------------------------------------------
@@ -3453,7 +3334,7 @@ def plot_water_content_xz_mae_rmse(
             fig.add_subplot(gs[row, col]).set_visible(False)
 
         if sm_ref is not None:
-            cbar = fig.colorbar(sm_ref, cax=cbar_ax)
+            cbar = fig.colorbar(sm_ref, cax=cbar_ax, extend="max")
             cbar.set_label(f"{metric_name} (%VWC)", fontsize=9)
             cbar.ax.tick_params(labelsize=8)
 
@@ -3494,7 +3375,7 @@ def plot_water_content_xy_mae_rmse(
     bandwidth_m: float | None = None,
     window_m: float | None = None,
     grid_resolution: int = 200,
-    interp_method: str = "linear",
+    interp_method: str = "mean",
     min_grid_res: int = 20,
     max_grid_res: int = 500,
     probe_utm_x: Sequence[float] | None = None,
@@ -3528,7 +3409,12 @@ def plot_water_content_xy_mae_rmse(
         metrics ``{"mae_overall": ..., "rmse_overall": ...}`` (%VWC,
         pooled across every time/point/layer cell).
     """
-    if pixel_size_m is None:
+    if pixel_size_m is None and render_mode == "imshow":
+        from plots.layer_grids import auto_pixel_size      # lazy: layer_grids imports this module
+        pixel_size_m = auto_pixel_size(
+            utm_x, utm_y, _xy_masks(np.asarray(theta_calc, float), len(utm_x)), window_m)
+        print(f"[PLOT] XY error maps: automatic pixel size {pixel_size_m:g} m")
+    elif pixel_size_m is None:
         if bandwidth_m is not None:
             pixel_size_m = float(bandwidth_m)
         elif window_m is not None:
