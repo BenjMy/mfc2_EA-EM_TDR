@@ -716,3 +716,16 @@ Things to settle with it: minimum number of TDR probes per zone (20 probes in to
 * `python plot_run_log.py [--study-type ...] [--compare]` writes all summary plots per study type to `comparison_output/run_log_plots/`; `python plot_swc_study_log.py` does the same for `run_log_swc_study.csv`.
 * `python study_status.py` writes `STUDY_STATUS.md`: per study type what is done, failed or missing (with the commands to run it) and the caveats found in the run manifests.
 * Runs write `output_model/maps.nc` (theta, uncertainty, coordinates; `maps_export.py`, needs `xarray` + `netcdf4`). `python plot_run_log.py --maps` redraws the maps of all runs of a study on one shared colour scale; `--figures --tile` gathers the existing PNGs.
+
+
+## Terminology: `n_free` and `K_stack`
+
+"K" meant two different things in this repository. The names now are:
+
+| Name | Meaning | Where |
+|---|---|---|
+| `n_free` (old `--free-k`, "K = 0 reference") | number of FREE Waxman-Smits parameters in the calibration, 0-4, freed in the order sigma_s, m, sigma_w, a. 0 = nothing calibrated (the floor) | `--n-free` of `hyp1_layers_ws_freedom.py`, `run_real_study.py`, `study_swc_design.py` (`--free-k` still works); `bench_ws_global_vs_localized.py --n-free` |
+| `K_stack` (logs: "K_stack") | number of top-ranked ensemble members averaged in Steps 4-5 (the stack depth). Chosen by `--k-selection global` (probe RMSE of the pooled fit) or `localized-loo` (leave-one-probe-out RMSE of the localized fit) | `[STEP 5] K_stack selection: ...`, `output_model/K.npy`, `stage_calibration.json` `selected_K` |
+
+Report metric keys ("Optimal stack depth (K)", "Step 5 — K selection") and file names are unchanged so existing run logs
+and comparison scripts keep working.

@@ -1136,8 +1136,8 @@ def main(argv: list[str] | None = None) -> int:
                          "| heterox (m, sigma_s along x only) | heteroz (m, sigma_s with depth only) "
                          "| soilhomo / soilheterox / soilheteroz (same cases, soil-like baseline a, m, sigma_w, sigma_s = "
                          "0.8, 2, 100, 100 instead of 0.5, 3, 500, 100)")
-    ap.add_argument("--free-k", nargs="+", type=int, choices=list(K_CHOICES),
-                    help="numbers of free WS parameters (0 = all pinned: floor set by the inverted EC)")
+    ap.add_argument("--n-free", "--free-k", dest="free_k", nargs="+", type=int, choices=list(K_CHOICES),
+                    help="n_free = numbers of free WS parameters (NOT the Step 5 stack depth K_stack) (0 = all pinned: floor set by the inverted EC)")
     ap.add_argument("--reg", nargs="+", choices=LEVELS["reg"], help="regularisation: noreg beta gamma both")
     ap.add_argument("--pin", nargs="+", choices=PIN_CHOICES,
                     help="what is KNOWN (pinned at the truth), the others are free: none | sw (sigma_w) | sws (sigma_w, "

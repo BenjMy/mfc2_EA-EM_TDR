@@ -217,7 +217,7 @@ def run_step6b_emagpy_plots(reporter, *, em_fnames, mode, selected_output, model
     reporter.log(" [PIPELINE] STEP 6b: emagpy DIAGNOSTIC PLOTS")
     reporter.log(f"            surveys        : {len(em_fnames)}")
     reporter.log(f"            mode           : {mode.upper()}")
-    reporter.log(f"            optimal K      : {selected_output.K}")
+    reporter.log(f"            optimal K_stack: {selected_output.K}")
     reporter.log(f"            ensemble size  : {models_clean.shape[0]}")
 
     # (a) Per-realisation plots — a uniform sample of individual inversions

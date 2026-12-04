@@ -216,8 +216,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--designs", nargs="+", help=f"designs to run (default: all of {list(DESIGNS)})")
     ap.add_argument("--design", action="append", default=[], metavar="NAME=d1,d2",
                     help="add or override a layer design (interface depths in m)")
-    ap.add_argument("--free-k", nargs="+", type=int, default=None,
-                    help="numbers of free WS parameters (0-4, order sigma_s, m, sigma_w, a); "
+    ap.add_argument("--n-free", "--free-k", dest="free_k", nargs="+", type=int, default=None,
+                    help="n_free = numbers of free WS parameters (NOT the Step 5 stack depth K_stack) (0-4, order sigma_s, m, sigma_w, a); "
                          "default 0 1 2 3 4 (0 = nothing calibrated: the floor), or 0 1 4 with --fast")
     ap.add_argument("--tdr-depths", nargs="+", type=float, default=list(TDR_DEPTHS),
                     help="TDR sensor depths [m] used for the coverage report")

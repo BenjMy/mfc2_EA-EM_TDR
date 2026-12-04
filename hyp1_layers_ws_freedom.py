@@ -190,8 +190,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--design", action="append", default=[], metavar="NAME=d1,d2",
                    help="add or override a design: interface depths in m, increasing "
                         "(e.g. L3b=0.2,0.5 gives 3 layers); then select it with --designs")
-    g.add_argument("--free-k", nargs="+", type=int, default=None, metavar="K",
-                   help="numbers of FREE WS parameters to calibrate, 0-4, freed in the order "
+    g.add_argument("--n-free", "--free-k", dest="free_k", nargs="+", type=int, default=None, metavar="N",
+                   help="n_free = numbers of FREE WS parameters to calibrate (NOT the Step 5 stack depth K_stack), 0-4, freed in the order "
                         "sigma_s, m, sigma_w, a (the rest stay at lab_p0). 0 = nothing calibrated (the floor). "
                         "Default: 0 1 2 3 4, or 0 1 4 with --fast")
     g.add_argument("--tdr-depths", nargs="+", type=float, default=list(TDR_DEPTHS), metavar="Z",

@@ -43,7 +43,7 @@ def test_report_logs_k_cv_and_theta():
     rep = Rep()
     s5.report_step5_selection(rep, selected_output=_selected(), n_candidates=7)
     txt = "\n".join(rep.lines)
-    assert "K = 2  (out of 7 candidates)" in txt and "0.032100" in txt
+    assert "K_stack = 2  (out of 7 candidates)" in txt and "0.032100" in txt
     assert "CV map shape" in txt and "n_time=1" in txt and "theta_calc stats" in txt
 
 

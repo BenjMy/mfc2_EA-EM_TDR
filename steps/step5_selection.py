@@ -53,7 +53,7 @@ def run_step5_select(reporter, *, models_clean, averaged_models, ranking, sample
         mode, why = "global", "no EM point coordinates"
     loo_curve = None
     if mode == "localized-loo":
-        reporter.log(f"[STEP 5] K selection: localized leave-one-probe-out, bandwidth c={bandwidth:g} "
+        reporter.log(f"[STEP 5] K_stack selection: localized leave-one-probe-out, bandwidth c={bandwidth:g} "
                      f"({len(averaged_models)} stacks x {len(set(sample_positions))} probe locations "
                      "refits)")
         try:
@@ -72,11 +72,11 @@ def run_step5_select(reporter, *, models_clean, averaged_models, ranking, sample
             else:
                 n_total = len(sample_positions)
                 if int(np.max(n_scored)) < n_total:
-                    reporter.log(f"[STEP 5] K selection: {int(np.max(n_scored))} of {n_total} probe "
+                    reporter.log(f"[STEP 5] K_stack selection: {int(np.max(n_scored))} of {n_total} probe "
                                  "observations are scorable (the rest have no other probe within 2c "
                                  "and are skipped for every K).")
     if mode == "global":
-        reporter.log("[STEP 5] K selection: global per-horizon fit"
+        reporter.log("[STEP 5] K_stack selection: global per-horizon fit"
                      + (f" (localized-loo requested but unavailable: {why})" if why else ""))
 
     out = step4_5.run_select_assess(
@@ -90,10 +90,10 @@ def run_step5_select(reporter, *, models_clean, averaged_models, ranking, sample
     if getattr(out, "rmse_by_k_localized_loo", None) is not None:
         k_loc, k_glob = out.K, out.K_global
         loo_at = out.rmse_by_k_localized_loo[k_loc - 1]
-        reporter.log(f"[STEP 5] K = {k_loc} (localized LOO, RMSE {loo_at:.5f}); the global curve "
-                     f"would pick K = {k_glob}"
+        reporter.log(f"[STEP 5] K_stack = {k_loc} (localized LOO, RMSE {loo_at:.5f}); the global curve "
+                     f"would pick K_stack = {k_glob}"
                      + ("" if k_loc != k_glob else " (the two agree)")
-                     + f". Global RMSE at K = {k_loc}: {out.rmse:.5f} m³/m³.")
+                     + f". Global RMSE at K_stack = {k_loc}: {out.rmse:.5f} m³/m³.")
         reporter.metric("Step 5 — K (global curve minimum)", str(k_glob))
         reporter.metric("Step 5 — localized LOO RMSE at K", f"{loo_at:.5f} m³/m³")
     return out
@@ -237,10 +237,10 @@ def report_step5_selection(reporter, *, selected_output, n_candidates):
     _cv = selected_output.cv_map
     _tc = selected_output.theta_calc
     reporter.log(
-        f"[STEP 5] Optimal stack depth K = {selected_output.K}  "
+        f"[STEP 5] Optimal stack depth K_stack = {selected_output.K}  "
         f"(out of {n_candidates} candidates)"
     )
-    reporter.log(f"[STEP 5] Minimum RMSE at K={selected_output.K}: {selected_output.rmse:.6f} m³/m³")
+    reporter.log(f"[STEP 5] Minimum RMSE at K_stack={selected_output.K}: {selected_output.rmse:.6f} m³/m³")
 
     # CV map
     if _cv.ndim == 3:
