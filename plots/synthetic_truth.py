@@ -30,7 +30,7 @@ matplotlib.use(os.environ.get("MPLBACKEND", "Agg"))
 import matplotlib.pyplot as plt  # noqa: E402
 
 TDR_DEPTHS_M = (0.15, 0.30)     # the two TDR depths of the deployment
-THETA_CMAP, SIGMA_CMAP = "YlGnBu", "plasma"
+THETA_CMAP, SIGMA_CMAP = "turbo_r", "plasma"   # turbo_r: red = dry, blue = wet (was YlGnBu)
 
 
 def _gen():

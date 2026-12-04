@@ -66,14 +66,17 @@ def _upper(a) -> float:
     return max(float(np.percentile(v, 98)), 1e-3) if v.size else 1.0
 
 
+MIN_PIXEL_M = 5.0       # floor of the binned-map pixel size [m] (was 2 * window_m = 2 m)
+
+
 def default_pixel_size(x, y, window_m: float | None = None) -> float:
-    """max(2 * window_m, median nearest-neighbour spacing of the points) [m]."""
+    """max(MIN_PIXEL_M, 2 * window_m, median nearest-neighbour spacing of the points) [m]."""
     from scipy.spatial import cKDTree
     xy = np.unique(np.column_stack([x, y]).astype(float), axis=0)
     spacing = 1.0
     if len(xy) > 1:
         spacing = float(np.median(cKDTree(xy).query(xy, k=2)[0][:, 1]))
-    return max(spacing, 2.0 * window_m if window_m else 0.0)
+    return max(spacing, 2.0 * window_m if window_m else 0.0, MIN_PIXEL_M)
 
 
 def survey_footprints(em_fnames) -> list:
@@ -97,27 +100,34 @@ def survey_footprints(em_fnames) -> list:
 INTERP_N = 150          # grid points per axis of the interpolated images (as truth_xy)
 
 
-def interpolate_xy(x, y, values, max_gap: float, n: int = INTERP_N):
-    """Linear interpolation of the finite ``values`` on an n x n grid. Cells further than
-    ``max_gap`` from every finite point are NaN. Returns (grid, (x0, x1, y0, y1))."""
-    from scipy.interpolate import griddata
+def interpolate_xy(x, y, values, max_gap: float, n: int = INTERP_N, smooth_m: float | None = None):
+    """Gaussian-kernel smoothed map of the finite ``values`` on an n x n grid.
+
+    Each grid cell is the Gaussian-weighted mean of the points within 3 sigma
+    (sigma = ``smooth_m``, default ``max_gap / 1.5``, i.e. one binned pixel). Unlike a linear
+    triangulation this averages the noise of neighbouring survey tracks instead of
+    reproducing it. Cells further than ``max_gap`` from every finite point are NaN.
+    Returns (grid, (x0, x1, y0, y1))."""
     from scipy.spatial import cKDTree
     x, y, v = (np.asarray(a, float) for a in (x, y, values))
     ext = (float(np.nanmin(x)), float(np.nanmax(x)), float(np.nanmin(y)), float(np.nanmax(y)))
     gx, gy = np.meshgrid(np.linspace(*ext[:2], n), np.linspace(*ext[2:], n))
     ok = np.isfinite(v) & np.isfinite(x) & np.isfinite(y)
-    pts = np.column_stack([x[ok], y[ok]])
     if not ok.any():
         return np.full(gx.shape, np.nan), ext
-    try:                                    # needs >= 3 non-collinear points
-        grid = griddata(pts - pts[0], v[ok], (gx - pts[0, 0], gy - pts[0, 1]), method="linear")
-    except (ValueError, RuntimeError):      # QhullError is a RuntimeError / ValueError
-        grid = np.full(gx.shape, np.nan)
-    dist, near = cKDTree(pts).query(np.column_stack([gx.ravel(), gy.ravel()]))
-    dist, near = dist.reshape(gx.shape), near.reshape(gx.shape)
-    hole = ~np.isfinite(grid)               # outside the hull: nearest point, still gap-limited
-    grid[hole] = v[ok][near[hole]]
-    grid[dist > max_gap] = np.nan
+    sigma = float(smooth_m) if smooth_m else max_gap / 1.5
+    pts, vals = np.column_stack([x[ok], y[ok]]), v[ok]
+    tree = cKDTree(pts)
+    q = np.column_stack([gx.ravel(), gy.ravel()])
+    dist, near = tree.query(q)
+    num, den = np.zeros(len(q)), np.zeros(len(q))
+    for i, nb in enumerate(tree.query_ball_point(q, r=3.0 * sigma)):
+        if nb:
+            d2 = np.sum((pts[nb] - q[i]) ** 2, axis=1)
+            w = np.exp(-0.5 * d2 / sigma ** 2)
+            num[i], den[i] = np.dot(w, vals[nb]), w.sum()
+    grid = np.where(den > 0, num / np.where(den > 0, den, 1.0), vals[near]).reshape(gx.shape)
+    grid[(dist > max_gap).reshape(gx.shape)] = np.nan
     return grid, ext
 
 
