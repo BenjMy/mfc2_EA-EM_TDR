@@ -3357,6 +3357,16 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             )
         except Exception as _e:  # never let a diagnostic dump break a run
             print(f"[ENSEMBLE][WARN] could not save ensemble_members.npz: {_e}")
+        # Coordinates of the reference grid the members live on (real-data / mirror time-lapse): lets an offline
+        # analysis put the members, the CV map and a truth on the same points.
+        try:
+            if REAL_DATA_REFERENCE_XY is not None:
+                np.savez(os.path.join(OUTPUT_MODEL_DIR, "reference_grid.npz"),
+                         x=np.asarray(REAL_DATA_REFERENCE_XY[0], dtype=float),
+                         y=np.asarray(REAL_DATA_REFERENCE_XY[1], dtype=float),
+                         matched_indices=np.asarray(REAL_DATA_MATCHED_INDICES, dtype=int))
+        except Exception as _e:
+            print(f"[ENSEMBLE][WARN] could not save reference_grid.npz: {_e}")
 
         # -----------------------------------------------------------------------
         # MCMC POSTERIOR UNCERTAINTY  (FIX: "use the full MCMC, not just a
