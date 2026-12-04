@@ -65,6 +65,7 @@ def forwarded_args(args: argparse.Namespace, module, out_root: str) -> list[str]
             out.append("--" + flag.replace("_", "-"))
     if getattr(args, "data", None):
         out += ["--data", args.data]
+    out += hc.passthrough_args(args)
     if args.no_k0 and (hasattr(module, "K0_NAME") or hasattr(module, "K0_NAMES")):   # hyp2-5 carry K = 0 reference runs (hyp1 uses --free-k)
         out.append("--no-k0")
     return out

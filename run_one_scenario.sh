@@ -107,6 +107,7 @@ WS_LOCALIZED_BANDWIDTH=""
 WS_LOCALIZED_BANDWIDTH_SWEEP=()
 WS_MAP_CALIBRATION=""
 WS_SPATIAL=""
+K_SELECTION=""
 EM_FOOTPRINT_DIAGNOSTIC=false
 QUICK=false
 QUICK_EPOCHS=""
@@ -325,6 +326,15 @@ Inversion options (override the scenario JSON's param_grid / gamma):
                           both modes. Extra outputs in output_model/ when
                           localized: theta_calc_global.npy,
                           ws_localized_params.npy, ws_localized_fallback.npy.
+      --k-selection {global,localized-loo}
+                          How Step 5 selects the stack depth K_stack (the number of
+                          top-ranked ensemble members that are averaged; NOT the
+                          number of free Waxman-Smits parameters). 'global'
+                          (default): minimum probe RMSE of the pooled per-horizon fit.
+                          'localized-loo': minimum leave-one-probe-out RMSE of the
+                          kernel-localized fit; needs a bandwidth (--ws-localized-
+                          bandwidth or the scenario's), else it falls back to global
+                          (logged). Passed to run_pipeline.py.
       --em-footprint-diagnostic
                           Compute a McNeill-type depth-weighted "effective
                           EM theta" per probe and report its discrepancy
@@ -680,6 +690,11 @@ while [[ $# -gt 0 ]]; do
             esac
             [[ "${WS_SPATIAL}" =~ ^(global|localized)$ ]] \
                 || die "--ws-spatial must be global or localized, got '${WS_SPATIAL}' (voronoi / idw are comparison-only, not selectable)"
+            shift 2 ;;
+        --k-selection)
+            K_SELECTION="${2:?'--k-selection requires global or localized-loo'}"
+            [[ "${K_SELECTION}" == "global" || "${K_SELECTION}" == "localized-loo" ]] \
+                || die "--k-selection must be 'global' or 'localized-loo', got '${K_SELECTION}'"
             shift 2 ;;
         --train-val-split)
             TRAIN_VAL_SPLIT="${2:?'--train-val-split requires a method'}"
@@ -1057,6 +1072,9 @@ fi
 if [[ -n "${WS_SPATIAL}" ]]; then
     INVERSION_OVERRIDE_ARGS+=(--ws-spatial "${WS_SPATIAL}")
 fi
+if [[ -n "${K_SELECTION}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--k-selection "${K_SELECTION}")
+fi
 
 TRAIN_VAL_ARGS=()
 if [[ -n "${TRAIN_VAL_SPLIT}" ]]; then
@@ -1167,6 +1185,7 @@ cat >> "${HEADER_TMP}" << MDEOF
 | ws-localized-bandwidth-sweep | \`${WS_LOCALIZED_BANDWIDTH_SWEEP[*]:-scenario default (or disabled)}\` |
 | ws-map-calibration | \`${WS_MAP_CALIBRATION:-localized (default)}\` |
 | ws-spatial | \`${WS_SPATIAL:-(not set: ws-map-calibration decides)}\` |
+| k-selection | \`${K_SELECTION:-global (default)}\` |
 | train-val-split | \`${TRAIN_VAL_SPLIT:-scenario default (or off)}\` |
 | em-footprint-diagnostic | \`${EM_FOOTPRINT_DIAGNOSTIC}\` |
 | quick | \`${QUICK}${QUICK_EPOCHS:+ (epochs=${QUICK_EPOCHS})}\` |

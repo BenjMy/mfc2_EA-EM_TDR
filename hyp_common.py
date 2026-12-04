@@ -123,6 +123,19 @@ def make_parent(base_raw: dict, *, cache_tag: str, out_dir: str, description: st
     return parent
 
 
+K_SELECTION_CHOICES = ("global", "localized-loo")     # = localized_mapping.K_SELECTION_CHOICES
+
+
+def passthrough_args(args: argparse.Namespace) -> list[str]:
+    """run_one_scenario.sh flags built from the shared ``--beta`` / ``--k-selection`` options."""
+    out: list[str] = []
+    if getattr(args, "beta", None):
+        out += ["--beta", *[f"{b:g}" for b in args.beta]]
+    if getattr(args, "k_selection", None):
+        out += ["--k-selection", args.k_selection]
+    return out
+
+
 WS_PARAMS = ("a", "m", "sigma_w", "sigma_s")
 
 
@@ -236,6 +249,16 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_out_dir: str,
     g.add_argument("--fast", action="store_true",
                    help=f"smoke test: --quick, {FAST_EPOCHS} epochs, probe points only (not a result; "
                         "cannot be combined with --stage map)")
+
+    g = ap.add_argument_group("ensemble size and K selection (forwarded to run_one_scenario.sh)")
+    g.add_argument("--beta", nargs="+", type=float, default=None, metavar="B",
+                   help="lateral-smoothing values of the EM inversion to sweep, e.g. --beta 0 0.1 0.5 "
+                        "(same as '-- --beta ...'; default: the scenario's, else em_options.DEFAULT_BETA_SWEEP). "
+                        "Every value multiplies the number of Step 1 inversions.")
+    g.add_argument("--k-selection", choices=K_SELECTION_CHOICES, default=None,
+                   help="Step 5 selection of the stack depth K_stack (number of averaged ensemble members; not "
+                        "the number of free WS parameters): global (default) or localized-loo (needs a "
+                        "localized bandwidth, else falls back to global)")
 
     g = ap.add_argument_group("output and control")
     g.add_argument("--out-dir", default=default_out_dir, help="output folder (default: %(default)s)")
@@ -384,6 +407,13 @@ def execute(*, tag: str, cfg: dict, names: list[str], args: argparse.Namespace,
     summary row of that scenario. Returns a shell-style exit code (0 = all ran).
     """
     os.makedirs(args.out_dir, exist_ok=True)
+    pt = passthrough_args(args)
+    if pt:
+        extra = [*pt, *extra]             # flags after '--' come last and win
+        plan_lines = [*plan_lines, "forwarded to run_one_scenario.sh: " + " ".join(pt)]
+    if getattr(args, "k_selection", None) == "localized-loo":
+        plan_lines = [*plan_lines, "NOTE: localized-loo needs a localized bandwidth (scenario ws_localized_bandwidth / "
+                                   "_sweep, or '-- --ws-localized-bandwidth C'); without one Step 5 falls back to global"]
     em = getattr(args, "em_method", em_options.DEFAULT_EM)
     ftag = tag
     if em != em_options.DEFAULT_EM:       # EM method of Step 1 (em_options.py): same scenario names, separate cache / run folders / files
