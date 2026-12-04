@@ -40,6 +40,8 @@ OUT_ROOT = os.path.join(OUTPUT_ROOT, "hypotheses")
 # the outputs of the synthetic mirror apart from the real ones).
 #   real       the field data in ./data/            (ensemble_scenarios_real.json)
 #   synthetic  the synthetic twin of the field data (generate_synthetic_real_mirror.py)
+SYNTHETIC_ROOT = "mfc2_synthetic"
+LIST_MIRRORS = "<list>"             # value of a bare --mirror
 SYNTHETIC_CONFIG = "mfc2_synthetic/mfc2_real_synthetic_mirror.json"
 SYNTHETIC_BASE = "mfc2_real_synthetic_mirror"
 DATASETS = {"real": (BASE_CONFIG, BASE_SCENARIO),
@@ -208,9 +210,12 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_out_dir: str,
                    help="'real' = the field data in ./data (default); 'synthetic' = the synthetic mirror "
                         f"({SYNTHETIC_CONFIG}, known truth). Shortcut for --config/--base; outputs go under "
                         f"{SYNTHETIC_OUT_ROOT}/ instead of {OUT_ROOT}/")
-    g.add_argument("--mirror", default=None, metavar="TAG",
+    found = ", ".join(list_mirrors()) or "none"
+    g.add_argument("--mirror", nargs="?", const=LIST_MIRRORS, default=None, metavar="TAG",
                    help="synthetic mirror made with generate_synthetic_real_mirror.py --tag TAG (folder "
-                        f"mfc2_synthetic/TAG/); implies --data synthetic, outputs under {SYNTHETIC_OUT_ROOT}/TAG/")
+                        f"mfc2_synthetic/TAG/); implies --data synthetic, outputs under {SYNTHETIC_OUT_ROOT}/TAG/. "
+                        "Without TAG: list the existing mirrors and exit. "
+                        f"Found now: {found.replace('%', '%%')}")
     g.add_argument("--config", default=BASE_CONFIG,
                    help="scenarios JSON the parent scenario is copied from (default: %(default)s)")
     g.add_argument("--base", default=BASE_SCENARIO,
@@ -290,12 +295,35 @@ def _to_synthetic_root(path: str | None, tag: str = "") -> str | None:
     return path
 
 
+def list_mirrors(root: str = SYNTHETIC_ROOT) -> list[str]:
+    """Tags of the mirrors under ``root`` (relative to the current folder, as ``--mirror`` resolves them)."""
+    if not os.path.isdir(root):
+        return []
+    return sorted(t for t in os.listdir(root)
+                  if os.path.isfile(os.path.join(root, t, f"{SYNTHETIC_BASE}_{t}.json")))
+
+
+def mirrors_text() -> str:
+    """What ``--mirror`` without TAG prints."""
+    tags = list_mirrors()
+    lines = [f"Tagged mirrors under {SYNTHETIC_ROOT}/ (use: --mirror TAG):"]
+    lines += [f"  {t}" for t in tags] or ["  none (make one with generate_synthetic_real_mirror.py)"]
+    if os.path.isfile(SYNTHETIC_CONFIG):
+        lines.append("Untagged default mirror: use --data synthetic without --mirror")
+    return "\n".join(lines)
+
+
 def parse_args(ap: argparse.ArgumentParser, argv: list[str]) -> argparse.Namespace:
     """``ap.parse_args`` + resolve ``--data`` (use this instead of ``ap.parse_args``)."""
     args = ap.parse_args(argv)
     if getattr(args, "stage", None) == "full":
         args.stage = "none"               # run_pipeline.py's name for the un-split run
+    if getattr(args, "mirror", None) == LIST_MIRRORS:
+        print(mirrors_text())
+        ap.exit(0)
     if getattr(args, "mirror", None):
+        if args.config == BASE_CONFIG and args.mirror not in list_mirrors():
+            ap.error(f"unknown mirror {args.mirror!r}\n{mirrors_text()}")
         args.data = "synthetic"
         if args.config == BASE_CONFIG:
             args.config = f"mfc2_synthetic/{args.mirror}/{SYNTHETIC_BASE}_{args.mirror}.json"

@@ -25,12 +25,13 @@ import re
 
 import numpy as np
 
+import cmcrameri.cm  # noqa: F401  (registers "cmc.roma", the SMC colormap)
 import matplotlib
 matplotlib.use(os.environ.get("MPLBACKEND", "Agg"))
 import matplotlib.pyplot as plt  # noqa: E402
 
 TDR_DEPTHS_M = (0.15, 0.30)     # the two TDR depths of the deployment
-THETA_CMAP, SIGMA_CMAP = "turbo_r", "plasma"   # turbo_r: red = dry, blue = wet (was YlGnBu)
+THETA_CMAP, SIGMA_CMAP = "cmc.roma", "plasma"
 
 
 def _gen():
@@ -49,7 +50,7 @@ def load_epochs(gt_dir: str) -> list[dict]:
         if not m:
             continue
         stem = f[: -len("_xy.npy")]
-        out.append({"idx": int(m.group(1)), "date": m.group(2),
+        out.append({"idx": int(m.group(1)), "date": m.group(2), "gt_dir": gt_dir,
                     "xy": np.load(f), "theta": np.load(stem + "_theta.npy"),
                     "sigma_s": np.load(stem + "_ws_sigma_s.npy"),
                     "depths": np.load(stem + "_depths.npy")})
@@ -79,6 +80,8 @@ def detect_ws_mode(epochs: list[dict]) -> str:
 def check_against_saved(epochs: list[dict]) -> float:
     """Max |analytic theta - saved theta| over every epoch / EM point / layer."""
     gen = _gen()
+    from mirror_truth import configure_smc_truth
+    configure_smc_truth(gen, epochs[0].get("gt_dir"), epochs)       # stays on for the figures
     worst = 0.0
     for e in epochs:
         x, y = e["xy"][:, 0], e["xy"][:, 1]

@@ -20,6 +20,7 @@ Display / scoring only: nothing here is read by Steps 1-5.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 
@@ -66,6 +67,28 @@ def _load_gt_epochs(gt_dir: str) -> dict[int, dict]:
     return out
 
 
+def configure_smc_truth(gen, gt_dir: str | None, epochs) -> None:
+    """Switch on in ``gen`` the SMC anomaly the mirror was made with (the module default is 'off').
+
+    ``<gt_dir>/truth_settings.json`` when present; older mirrors: whichever of the generator's CLI
+    default (0.12) or no anomaly reproduces the saved theta best. ``epochs``: dicts with
+    date / xy / theta. The layers must already be configured."""
+    path = os.path.join(gt_dir, "truth_settings.json") if gt_dir else ""
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            s = json.load(f)
+        gen.configure_smc_anomaly(s["smc_anomaly"], time_mod=s["time_mod"], sigma_m=s["sigma_m"])
+        return
+
+    def misfit(amp):
+        gen.configure_smc_anomaly(amp)
+        return max(float(np.max(np.abs(gen.theta_truth_deterministic(e["xy"][:, 0], e["xy"][:, 1], l, e["date"])
+                                       - e["theta"][:, l])))
+                   for e in epochs for l in range(e["theta"].shape[1]))
+
+    gen.configure_smc_anomaly(min((0.12, 0.0), key=misfit))
+
+
 def build_theta_truth(gt_dir: str, em_fnames, x, y, depths0, log=print) -> np.ndarray:
     """Truth theta [m3/m3], shape ``(n_time, n_pos, n_layers)``, on the points ``(x, y)`` (UTM, as in the CSVs).
 
@@ -82,8 +105,10 @@ def build_theta_truth(gt_dir: str, em_fnames, x, y, depths0, log=print) -> np.nd
         raise ValueError(f"no em_epoch*_xy.npy in {gt_dir}")
     t_depths = np.asarray(next(iter(eps.values()))["depths"], float)
     keep_depths, keep_n = list(gen.DEPTHS0), gen.N_LAYERS
+    keep_smc = (gen.ANOMALY_AMP, gen.ANOMALY_TIME_MOD, gen.ANOMALY_SIGMA_M)
     gen.configure_layers(t_depths)
     try:
+        configure_smc_truth(gen, gt_dir, list(eps.values()))
         slabs, worst = [], 0.0
         for fn in fnames:
             idx = epoch_index_from_fname(fn)
@@ -108,3 +133,4 @@ def build_theta_truth(gt_dir: str, em_fnames, x, y, depths0, log=print) -> np.nd
         return np.stack(slabs, axis=0)
     finally:
         gen.configure_layers(keep_depths)
+        gen.configure_smc_anomaly(keep_smc[0], time_mod=keep_smc[1], sigma_m=keep_smc[2])

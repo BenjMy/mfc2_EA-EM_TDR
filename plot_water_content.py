@@ -39,6 +39,7 @@ from __future__ import annotations
 import os
 from typing import Sequence
 
+import cmcrameri.cm  # noqa: F401  (registers "cmc.roma", the SMC colormap)
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -152,7 +153,7 @@ def _hatch_low_coverage_xy(
 _COVERAGE_STYLES = ("alpha", "hatch", "none")
 _THETA_LIMIT_MODES = ("zero_p98", "percentile")
 THETA_PERCENTILES = (10.0, 90.0)     # default colour range of the theta maps
-THETA_CMAP = "turbo_r"                # red = dry, blue = wet
+THETA_CMAP = "cmc.roma"               # red/brown = dry, blue = wet
 
 
 def _theta_color_limits(arrays, mode: str = "percentile",

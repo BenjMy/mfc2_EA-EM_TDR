@@ -19,6 +19,7 @@ from importlib.util import spec_from_file_location, module_from_spec
 
 import numpy as np
 import pandas as pd
+import cmcrameri.cm  # noqa: F401  (registers "cmc.roma", the SMC colormap)
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -149,7 +150,7 @@ def plot_initial_model(em_dir: str, tdr_dir: str, coord_file: str,
     plt.close(fig1)
 
     fig2, ax2 = plt.subplots(figsize=(7, 6))
-    _scatter_map(ax2, df_swc["utm_x"], df_swc["utm_y"], df_swc["swc"], cmap="Blues",
+    _scatter_map(ax2, df_swc["utm_x"], df_swc["utm_y"], df_swc["swc"], cmap="cmc.roma",
                  cbar_label="SWC [m3/m3]", title="Soil Water Content (TDR, mean over depth & time)",
                  vmin=0.0, vmax=swc_vmax)
     fig2.tight_layout()
@@ -160,7 +161,7 @@ def plot_initial_model(em_dir: str, tdr_dir: str, coord_file: str,
     fig3, (axA, axB) = plt.subplots(1, 2, figsize=(14, 6))
     _scatter_map(axA, df_eca["x"], df_eca["y"], df_eca["eca"], cmap="plasma",
                  cbar_label="ECa [mS/m]", title=f"ECa — {em_date.date()}")
-    _scatter_map(axB, df_swc["utm_x"], df_swc["utm_y"], df_swc["swc"], cmap="Blues",
+    _scatter_map(axB, df_swc["utm_x"], df_swc["utm_y"], df_swc["swc"], cmap="cmc.roma",
                  cbar_label="SWC [m3/m3]", title="SWC (TDR, mean over depth & time)",
                  vmin=0.0, vmax=swc_vmax)
     fig3.suptitle("Initial Model — Raw Field Inputs", fontsize=13)

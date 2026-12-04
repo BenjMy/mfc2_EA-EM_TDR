@@ -1259,7 +1259,8 @@ def _load_real_data(em_dir: str, tdr_dir: str, coord_file: str,
 def _config_fingerprint(depths0, fixed_depths, param_grid, cond_ranges, gamma,
                           drop_coils=None, spatial_match_tolerance_m=None,
                           pin_layers=None, pin_source=None,
-                          em_subsample=None, epochs=None, members=None, data_signature=None) -> str:
+                          em_subsample=None, epochs=None, members=None, data_signature=None,
+                          preprocessing=None) -> str:
     """
     Stable content hash of everything that determines the inversion outputs
     cached in Step 1 (ensemble_cache_*.pkl). Used to auto-invalidate a cache
@@ -1304,6 +1305,9 @@ def _config_fingerprint(depths0, fixed_depths, param_grid, cond_ranges, gamma,
         # Only for the synthetic mirror (its files are regenerated in place, e.g. random -> grid layout),
         # so every real-data cache keeps its hash.
         payload["data_signature"] = data_signature
+    if preprocessing:
+        # Real mode only: caches built with other EM filters / smoothing are stale.
+        payload["preprocessing"] = preprocessing
     blob = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()[:16]
 
@@ -2670,6 +2674,9 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             pin_layers=PIN_LAYERS, pin_source=PIN_SOURCE,
             em_subsample=EM_SUBSAMPLE if data_source == "real" else None,
             data_signature=_mirror_data_signature(EM_FNAMES) if data_source == "real" else None,
+            preprocessing=({"percentile": [FILTER_PERCENTILE_QMIN, FILTER_PERCENTILE_QMAX],
+                            "rolling_mean": ROLLING_MEAN_WINDOW, "smoothed": "coils"}
+                           if data_source == "real" else None),
             epochs=(
                 REAL_DATA_DIAG["epoch_indices"]
                 if (quick and quick_epochs is not None and data_source == "real"
@@ -4315,6 +4322,24 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
 
             # Branch-neutral alias — see synthetic-branch comment above.
             CALIB_POSITION_RESULTS = station_position_results
+
+            # A station with no EM point within window_m was matched to the nearest one, however
+            # far. Unless the scenario says otherwise, keep it out of the calibration.
+            if getattr(cfg, "drop_unmatched_stations", True):
+                _far = {i for i, r in enumerate(station_position_results) if r.used_fallback}
+                if _far:
+                    _n_before = len(observations_list)
+                    observations_list = [o for o in observations_list if o['probe_index'] not in _far]
+                    if not observations_list:
+                        raise ValueError(
+                            f"No TDR station has an EM point within window_m = {WINDOW_M} m. Increase "
+                            "window_m or set 'drop_unmatched_stations': false in the scenario.")
+                    theta_obs = np.array([o['swc'] for o in observations_list])
+                    _names = ", ".join(str(probe_table['station_name'].iloc[i]) for i in sorted(_far))
+                    reporter.log(
+                        f"[MATCHING][WARN] left out of the calibration (no EM point within {WINDOW_M} m): "
+                        f"{_names} ({_n_before - len(observations_list)} observation(s))")
+                    reporter.metric("Matching — stations left out (outside window_m)", len(_far))
 
             # For real data mode, extract sample metadata from observations,
             # routing each observation's station-ordinal probe_index through

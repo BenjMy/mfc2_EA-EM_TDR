@@ -294,6 +294,20 @@ class ScenarioConfig:
     truth maps (theta, a / m / sigma_w / sigma_s; xy and xz) into ``<run folder>/truth/``.
     Never read by the inversion or the calibration."""
 
+    drop_unmatched_stations: bool = True
+    """Real mode: leave TDR stations with no EM point within window_m out of the calibration
+    (false = use the nearest EM point, however far)."""
+
+    filter_percentile_qmin: float | None = 5.0
+    """EM preprocessing (real mode): readings below this percentile are dropped; null = no lower cut."""
+
+    filter_percentile_qmax: float | None = 95.0
+    """EM preprocessing (real mode): readings above this percentile are dropped; null = no upper cut."""
+
+    rolling_mean_window: int | None = 5
+    """EM preprocessing (real mode): centred running mean of the coil readings (not x / y) over this
+    many consecutive points; null or 1 = off."""
+
     time_tolerance_days: float         = 1.0
     """Half-window [days] for matching TDR readings to the nearest EM survey
     date (real mode only)."""
@@ -901,6 +915,13 @@ def _validate(name: str, raw: dict) -> None:
                     f"Set it to the path of your {field_name.replace('_', ' ')}, "
                     f"or remove the key to use the dataset defined in EA_EM_config.py."
                 )
+        for key in ("filter_percentile_qmin", "filter_percentile_qmax"):
+            q = raw.get(key)
+            if q is not None and (not isinstance(q, (int, float)) or not 0 <= q <= 100):
+                raise ValueError(f"Scenario '{name}': {key} must be null or within 0-100, got {q!r}.")
+        win = raw.get("rolling_mean_window")
+        if win is not None and (not isinstance(win, int) or win < 1):
+            raise ValueError(f"Scenario '{name}': rolling_mean_window must be null or an integer >= 1, got {win!r}.")
         ttd = raw.get("time_tolerance_days", 1.0)
         if not isinstance(ttd, (int, float)) or ttd <= 0:
             raise ValueError(
@@ -1608,6 +1629,10 @@ def load_scenario(
         tdr_data_dir      = raw.get("tdr_data_dir", None),
         coord_file        = raw.get("coord_file", None),
         ground_truth_dir  = raw.get("ground_truth_dir", None),
+        drop_unmatched_stations = bool(raw.get("drop_unmatched_stations", True)),
+        filter_percentile_qmin = raw.get("filter_percentile_qmin", 5.0),
+        filter_percentile_qmax = raw.get("filter_percentile_qmax", 95.0),
+        rolling_mean_window    = raw.get("rolling_mean_window", 5),
         time_tolerance_days = float(raw.get("time_tolerance_days", 1.0)),
         em_unit           = str(raw.get("em_unit", "ppt")),
         drop_coils        = drop_coils,

@@ -13,6 +13,7 @@ dependencies = [
     "scipy",
     "pandas",
     "matplotlib",
+    "cmcrameri",
     "tqdm",
     "emagpy",
 ]

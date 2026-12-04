@@ -921,6 +921,11 @@ def main():
         missing_frac=args.tdr_missing_frac, seed=args.seed,
     )
 
+    # what mirror_truth needs to rebuild theta on other points
+    with open(os.path.join(args.outdir, "ground_truth", "truth_settings.json"), "w", encoding="utf-8") as f:
+        json.dump({"smc_anomaly": args.smc_anomaly, "time_mod": args.smc_anomaly_time_mod,
+                   "sigma_m": args.smc_anomaly_sigma}, f)
+
     em_dir = os.path.join(args.outdir, "EMI_MFC2_synthetic")
     tdr_dir = os.path.join(args.outdir, "daily_MFC_synthetic")
     write_scenario_json(args.outdir, em_dir, tdr_dir, os.path.abspath(args.coord_csv), args.em_method,
