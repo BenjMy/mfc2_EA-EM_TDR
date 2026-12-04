@@ -729,3 +729,20 @@ Things to settle with it: minimum number of TDR probes per zone (20 probes in to
 
 Report metric keys ("Optimal stack depth (K)", "Step 5 — K selection") and file names are unchanged so existing run logs
 and comparison scripts keep working.
+
+## Recipe: global vs localized `K_stack` selection on a lens truth
+
+```bash
+# 1. synthetic mirror whose WS truth is a clay lens away from the SMC blob (tag: d0p225_wslens)
+python generate_synthetic_real_mirror.py --depths0 0.225 --ws-truth lens --tag auto
+#    (other truths: --ws-truth ramp; geometry: --ws-lens-center/-sigma/-angle/-layers/-amp, --ws-ramp-x/-width)
+
+# 2. hyp3 runs the localized-bandwidth sweep once per K_stack mode, sharing the Step 1 cache
+python hyp3_localized_bandwidth.py --mirror d0p225_wslens --keep-going --stage both --k-modes global localized-loo
+
+# 3. tabulate K_stack, RMSE and CV per run (and plot the RMSE-vs-K_stack curves)
+python compare_k_selection.py global=<run dir of real_bw_kglobal> localized-loo=<run dir of real_bw_kloo> \
+    --csv k_compare.csv --plot k_compare.png
+```
+
+The beta sweep of the EM inversion is `--beta 0 0.1 0.5 1` (same option on `run_all_hypotheses.py`).
