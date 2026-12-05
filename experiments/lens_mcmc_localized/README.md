@@ -1,0 +1,29 @@
+# MCMC, lens/ramp truths and localized calibration: experiments (Dec 2026)
+
+Scripts and figures behind the choice of MCMC as the default EM solver and the localized-calibration tests.
+They were run in a scratch sandbox: paths such as `/tmp/mirror2`, `/tmp/mc`, `/tmp/exp2`, `/tmp/samp_*.pkl` and
+`/tmp/TT.npy` are assumptions you must adapt. Nothing here is imported by the pipeline.
+
+| File | What it does |
+|---|---|
+| `sampler_check.py`, `sampler_check_fig.py` | L-BFGS-B / ROPE / DREAM / MCMC / SCEUA on 80 mirror points vs the true EC (`figures/fig3_emagpy_samplers.png`) |
+| `lens_fig.py` | MCMC map of the lens mirror vs truth (`fig4_lens_mcmc_map.png`) |
+| `loc_cmp.py`, `loc_fig.py` | global vs localized calibration on the first lens (`fig5_lens_localized.png`) |
+| `run_mirrors.sh`, `exp2.py`, `exp2_fig.py` | ramp A (sigma_s), ramp B (sigma_s + sigma_w), broad lens C: calibrate with a bandwidth sweep + fixed c, map, paired bootstrap (`fig6`, `fig7`) |
+
+Generation of the mirrors:
+```
+python generate_synthetic_real_mirror.py --depths0 0.225 --ws-truth ramp --tag rampA --outdir /tmp/exp2/genA
+python generate_synthetic_real_mirror.py --depths0 0.225 --ws-truth ramp --ws-vary sigma_s sigma_w --tag rampB --outdir /tmp/exp2/genB
+python generate_synthetic_real_mirror.py --depths0 0.225 --ws-truth lens --ws-lens-center 0.5 0.4 --ws-lens-sigma 120 45 \
+    --ws-lens-angle 70 --ws-lens-amp 3 --ws-lens-layers 0 1 --tag lensC --outdir /tmp/exp2/genC
+```
+
+Findings (one mirror and one MCMC run per point each, so treat as indicative):
+* MCMC: same accuracy as L-BFGS-B (they share the same bias), but its posterior std covers ~92 % of the true values
+  within +/- 2 pstd (DREAM ~67 %, ROPE 12-16 %, SCEUA inaccurate).
+* sigma_w and sigma_s enter the Waxman-Smits model only as a sum when a and m are fixed, so they cannot be inverted
+  separately.
+* Localized calibration only helped when the feature changed that sum a lot (mirror B: theta RMSE 0.0369 -> 0.0292);
+  not on A (+/-9 %) or C (+47 %). Leave-one-probe-out error had an interior optimum only on B.
+* The EM inversion overestimates the EC of layer 0 (+11 mS/m, wet epoch); not diagnosed.
