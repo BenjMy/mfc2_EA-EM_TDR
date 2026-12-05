@@ -108,6 +108,7 @@ WS_LOCALIZED_BANDWIDTH_SWEEP=()
 WS_MAP_CALIBRATION=""
 WS_SPATIAL=""
 K_SELECTION=""
+MCMC_REP=""
 EM_FOOTPRINT_DIAGNOSTIC=false
 QUICK=false
 QUICK_EPOCHS=""
@@ -335,6 +336,10 @@ Inversion options (override the scenario JSON's param_grid / gamma):
                           kernel-localized fit; needs a bandwidth (--ws-localized-
                           bandwidth or the scenario's), else it falls back to global
                           (logged). Passed to run_pipeline.py.
+      --mcmc-rep N        Repetitions of the spotpy sampler (EMagPy 'rep') per measurement point
+                          for MCMC / DREAM / SCEUA / ROPE, an integer >= 100. Default:
+                          MCMC 500, DREAM 500, SCEUA 1000; ROPE keeps EMagPy's 100.
+                          Overrides 'mcmc_rep' in the scenario.
       --em-footprint-diagnostic
                           Compute a McNeill-type depth-weighted "effective
                           EM theta" per probe and report its discrepancy
@@ -690,6 +695,11 @@ while [[ $# -gt 0 ]]; do
             esac
             [[ "${WS_SPATIAL}" =~ ^(global|localized)$ ]] \
                 || die "--ws-spatial must be global or localized, got '${WS_SPATIAL}' (voronoi / idw are comparison-only, not selectable)"
+            shift 2 ;;
+        --mcmc-rep)
+            MCMC_REP="${2:?'--mcmc-rep requires an integer >= 100'}"
+            [[ "${MCMC_REP}" =~ ^[0-9]+$ && "${MCMC_REP}" -ge 100 ]] \
+                || die "--mcmc-rep must be an integer >= 100, got '${MCMC_REP}'"
             shift 2 ;;
         --k-selection)
             K_SELECTION="${2:?'--k-selection requires global or localized-loo'}"
@@ -1072,6 +1082,9 @@ fi
 if [[ -n "${WS_SPATIAL}" ]]; then
     INVERSION_OVERRIDE_ARGS+=(--ws-spatial "${WS_SPATIAL}")
 fi
+if [[ -n "${MCMC_REP}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--mcmc-rep "${MCMC_REP}")
+fi
 if [[ -n "${K_SELECTION}" ]]; then
     INVERSION_OVERRIDE_ARGS+=(--k-selection "${K_SELECTION}")
 fi
@@ -1186,6 +1199,7 @@ cat >> "${HEADER_TMP}" << MDEOF
 | ws-map-calibration | \`${WS_MAP_CALIBRATION:-localized (default)}\` |
 | ws-spatial | \`${WS_SPATIAL:-(not set: ws-map-calibration decides)}\` |
 | k-selection | \`${K_SELECTION:-global (default)}\` |
+| mcmc-rep | \`${MCMC_REP:-scenario / sampler default}\` |
 | train-val-split | \`${TRAIN_VAL_SPLIT:-scenario default (or off)}\` |
 | em-footprint-diagnostic | \`${EM_FOOTPRINT_DIAGNOSTIC}\` |
 | quick | \`${QUICK}${QUICK_EPOCHS:+ (epochs=${QUICK_EPOCHS})}\` |

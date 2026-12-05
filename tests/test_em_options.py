@@ -214,15 +214,17 @@ def test_hyp_dry_run_with_em_method_writes_separate_config(tmp_path, capsys):
     assert "L-BFGS-B" in capsys.readouterr().out
 
 
-def test_hyp_dry_run_default_is_lbfgsb_and_base_is_the_legacy_untagged_run(tmp_path):
+def test_hyp_dry_run_default_is_mcmc_and_base_is_the_legacy_untagged_run(tmp_path):
     out = str(tmp_path / "hyp3")
-    assert hyp3.main(["--dry-run", "--out-dir", out]) == 0                       # default = lbfgsb
-    assert os.path.exists(os.path.join(out, f"{hyp3.TAG}_lbfgsb_scenarios.json"))
+    assert hyp3.main(["--dry-run", "--out-dir", out]) == 0                       # default = mcmc
+    assert os.path.exists(os.path.join(out, f"{hyp3.TAG}_mcmc_scenarios.json"))
+    with open(os.path.join(out, f"{hyp3.TAG}_mcmc_scenarios.json"), encoding="utf-8") as f:
+        assert "MCMC" in json.dumps(json.load(f))
     out_b = str(tmp_path / "hyp3_base")
     assert hyp3.main(["--dry-run", "--out-dir", out_b, "--em-method", "base"]) == 0   # no override, no suffix
     with open(os.path.join(out_b, f"{hyp3.TAG}_scenarios.json"), encoding="utf-8") as f:
         cfg = json.load(f)
-    assert not any("lbfgsb" in json.dumps(v) for v in cfg.values())
+    assert not any("mcmc" in json.dumps(v).lower() for v in cfg.values())
 
 
 def test_real_study_dry_run_with_em_method(tmp_path):
@@ -342,10 +344,13 @@ def test_njobs_does_not_change_a_deterministic_inversion(tmp_path):
 
 
 # ----------------------------------------------------------------------------- default solvers, ROPE optional
-def test_defaults_are_lbfgsb_and_rope_is_an_optional_preset():
-    assert eo.RUN_DEFAULT_EM == "lbfgsb" and eo.STUDY_DEFAULT_EM == "lbfgsbfix"
+def test_defaults_are_mcmc_and_rope_is_an_optional_preset():
+    assert eo.RUN_DEFAULT_EM == "mcmc" and eo.STUDY_DEFAULT_EM == "lbfgsbfix"   # the swc study stays fast
     assert eo.method_name("rope") == "ROPE" and eo.em_fixed_depths("rope") is None
-    assert "rope" in eo.EM_CHOICES
+    assert eo.method_name("mcmc") == "MCMC" and eo.em_fixed_depths("mcmc") is None
+    assert eo.method_name("mcmcfix") == "MCMC" and eo.em_fixed_depths("mcmcfix") is True
+    assert eo.method_name("dream") == "DREAM"
+    assert {"rope", "mcmc", "mcmcfix", "dream", "lbfgsb"} <= set(eo.EM_CHOICES)
 
 
 @pytest.mark.parametrize("fname", ["ensemble_scenarios.json", "ensemble_scenarios_real.json"])
@@ -369,16 +374,16 @@ def test_hyp3_and_hyp2_carry_a_k0_reference_that_shares_the_step1_cache(tmp_path
     for mod, name in ((hyp3, hyp3.K0_NAME), (hyp2, hyp2.K0_NAME)):
         out = str(tmp_path / mod.TAG)
         assert mod.main(["--dry-run", "--out-dir", out]) == 0
-        with open(os.path.join(out, f"{mod.TAG}_lbfgsb_scenarios.json"), encoding="utf-8") as f:
+        with open(os.path.join(out, f"{mod.TAG}_{eo.RUN_DEFAULT_EM}_scenarios.json"), encoding="utf-8") as f:
             cfg = json.load(f)
-        sc = sl.load_scenario(name, config_path=os.path.join(out, f"{mod.TAG}_lbfgsb_scenarios.json"))
+        sc = sl.load_scenario(name, config_path=os.path.join(out, f"{mod.TAG}_{eo.RUN_DEFAULT_EM}_scenarios.json"))
         assert all(sc.ws_fixed_params.values()) and len(sc.ws_fixed_params) == 4
         parent = cfg[name]["extends"]
         assert cfg[name]["cache_tag"] == next(v["cache_tag"] for k, v in cfg.items()
                                               if isinstance(v, dict) and v.get("extends") == parent and k != name)
         out2 = str(tmp_path / (mod.TAG + "_nok0"))
         assert mod.main(["--dry-run", "--no-k0", "--out-dir", out2]) == 0
-        with open(os.path.join(out2, f"{mod.TAG}_lbfgsb_scenarios.json"), encoding="utf-8") as f:
+        with open(os.path.join(out2, f"{mod.TAG}_{eo.RUN_DEFAULT_EM}_scenarios.json"), encoding="utf-8") as f:
             assert name not in json.load(f)
 
 
@@ -418,12 +423,12 @@ def test_study_and_hyp_forward_em_njobs_after_a_bare_double_dash(tmp_path):
 def test_add_em_arg_choices_restrict_the_accepted_tags():
     import argparse
     ap = argparse.ArgumentParser()
-    eo.add_em_arg(ap, choices=("lbfgsb", "rope", "base"))
+    eo.add_em_arg(ap, default="lbfgsb", choices=("lbfgsb", "rope", "base"))
     assert ap.parse_args(["--em-method", "rope"]).em_method == "rope"
     with pytest.raises(SystemExit):
         ap.parse_args(["--em-method", "lbfgsbfix"])
     with pytest.raises(ValueError):
-        eo.add_em_arg(argparse.ArgumentParser(), choices=("rope",))     # default lbfgsb not allowed
+        eo.add_em_arg(argparse.ArgumentParser(), choices=("rope",))     # default mcmc not allowed
 
 
 def test_common_args_em_choices_none_all_or_no_option():
@@ -456,3 +461,45 @@ def test_default_beta_precedence_cli_then_scenario_then_default():
 def test_default_beta_quick_keeps_single_zero():
     out, src = eo.apply_default_beta({"alpha": [0.03]}, None, quick=True)
     assert "beta" not in out and src.startswith("quick")
+
+
+# ----------------------------------------------------------------------------- MCMC as default: rep and grid collapse
+def test_sampler_rep_defaults_explicit_and_scipy():
+    assert eo.sampler_rep("MCMC") == 500 and eo.sampler_rep("DREAM") == 500 and eo.sampler_rep("SCEUA") == 1000
+    assert eo.sampler_rep("ROPE") is None                   # keeps EMagPy's rep = 100: old ROPE runs unchanged
+    assert eo.sampler_rep("ROPE", 2000) == 2000 and eo.sampler_rep("MCMC", 1500) == 1500
+    assert eo.sampler_rep("L-BFGS-B") is None and eo.sampler_rep("L-BFGS-B", 700) is None
+
+
+def test_collapse_sampler_grid_collapses_only_smoothing_free_samplers():
+    a, b, g, c = [0.001, 0.01, 0.1, 1.0, 5.0], [0.0, 0.5], [0.0, 3.0], [[1, 1], [1, 300], [300, 1], [300, 300]]
+    ra, rb, rg, rc, note = eo.collapse_sampler_grid(a, b, g, ["MCMC"], c)
+    assert (ra, rb, rg, rc) == ([0.1], [0.0], [0.0], [[1, 1]]) and "MCMC" in note and "80" in note
+    for methods in (["L-BFGS-B"], ["ROPE"], ["MCMC", "L-BFGS-B"], ["MCMC", "ROPE"], []):
+        out = eo.collapse_sampler_grid(a, b, g, methods, c)
+        assert out[:4] == (a, b, g, c) and out[4] == ""
+    assert eo.collapse_sampler_grid(a, b, g, ["MCMC", "DREAM"], c)[0] == [0.1]
+
+
+def test_mcmc_rep_scenario_field_validated(tmp_path):
+    cfg = json.load(open("ensemble_scenarios.json"))
+    p = tmp_path / "s.json"
+    cfg["2d"]["mcmc_rep"] = 800
+    p.write_text(json.dumps(cfg))
+    assert sl.load_scenario("2d", config_path=str(p)).mcmc_rep == 800
+    assert sl.load_scenario("2d", config_path="ensemble_scenarios.json").mcmc_rep is None
+    for bad in (50, 1.5, "500", True):
+        cfg["2d"]["mcmc_rep"] = bad
+        p.write_text(json.dumps(cfg))
+        with pytest.raises(ValueError, match="mcmc_rep"):
+            sl.load_scenario("2d", config_path=str(p))
+
+
+def test_hyp4_default_solvers_and_mcmc_rep_forwarded(tmp_path):
+    import hyp4_solver_type as h4
+    assert h4.DEFAULT_SOLVERS == ("mcmc", "lbfgsb") and set(h4.SOLVERS) >= {"mcmc", "lbfgsb", "dream", "rope"}
+    import hyp_common as hc
+    ap = __import__("argparse").ArgumentParser()
+    hc.add_common_args(ap, default_out_dir="x")
+    args = hc.parse_args(ap, ["--mcmc-rep", "800"])
+    assert hc.passthrough_args(args) == ["--mcmc-rep", "800"]

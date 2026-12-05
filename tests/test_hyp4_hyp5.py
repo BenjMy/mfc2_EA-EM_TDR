@@ -20,7 +20,7 @@ def _dry(mod, tmp_path, *args):
 
 
 def test_hyp4_children_differ_only_by_solver(tmp_path):
-    cfg, path = _dry(hyp4, tmp_path)
+    cfg, path = _dry(hyp4, tmp_path, "--solvers", "rope", "lbfgsb")
     rope = sl.load_scenario("real_solver_rope", config_path=path)
     lb = sl.load_scenario("real_solver_lbfgsb", config_path=path)
     assert rope.param_grid["method"] == ["ROPE"] and lb.param_grid["method"] == ["L-BFGS-B"]
@@ -33,7 +33,7 @@ def test_hyp4_children_differ_only_by_solver(tmp_path):
 def test_hyp4_has_no_em_method_option_and_k0_shares_the_solver_cache(tmp_path):
     with pytest.raises(SystemExit):
         hyp4.main(["--dry-run", "--em-method", "lbfgsb", "--out-dir", str(tmp_path)])
-    cfg, path = _dry(hyp4, tmp_path)
+    cfg, path = _dry(hyp4, tmp_path, "--solvers", *hyp4.SOLVERS)
     for s in hyp4.SOLVERS:
         k0 = sl.load_scenario(hyp4.k0_name(s), config_path=path)
         sc = sl.load_scenario(hyp4.scenario_name(s), config_path=path)

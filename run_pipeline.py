@@ -1578,6 +1578,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
          ws_spatial_power: float = 2.0,
          ws_spatial_shrinkage: float = 1.0,
          k_selection: str | None = None,
+         mcmc_rep: int | None = None,
          em_footprint_diagnostic: bool = False,
          quick: bool = False,
          quick_epochs: int | None = None,
@@ -1847,6 +1848,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     # grid, same convention already used there for alpha/beta.
     GAMMA = PARAM_GRID["gamma"][0]
 
+    if mcmc_rep is None:                          # CLI > scenario field > em_options.sampler_rep default
+        mcmc_rep = getattr(cfg, "mcmc_rep", None)
     if k_selection is None:                       # CLI > scenario field > global (resolve_k_selection)
         k_selection = getattr(cfg, "k_selection", None)
 
@@ -2836,6 +2839,12 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             gammas         = PARAM_GRID.get("gamma",        [GAMMA])
             methods        = PARAM_GRID.get("method",       ["L-BFGS-B"])
             forward_models = PARAM_GRID.get("forwardModel", ["FSlin"])
+            # MCMC / DREAM / SCEUA ignore the smoothing grid and the start model: an ensemble over them is only
+            # noisy replicates of an expensive sampler, so collapse it (em_options.collapse_sampler_grid).
+            alphas, betas, gammas, _, _sampler_note = em_options.collapse_sampler_grid(
+                alphas, betas, gammas, methods, [None])
+            if _sampler_note:
+                print(f"[INFO] {_sampler_note}")
             combinations   = [(a, b, g, m, f) for a in alphas for b in betas
                               for g in gammas for m in methods for f in forward_models]
             if len(gammas) > 1 and not timelapse:
@@ -2907,6 +2916,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                       f"{len(cond_sets)} -> {len(_dedup)} starting-conductivity combinations.")
                 cond_sets = _dedup
 
+            if _sampler_note:
+                cond_sets = cond_sets[:1]
             combo_list = []
             for alpha, beta, gamma_val, method, f_model in combinations:
                 for conds0 in cond_sets:
@@ -2935,6 +2946,9 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                         "em_unit": EM_UNIT, "drop_coils": DROP_COILS,
                         "bnds": bnds_list,
                     }
+                    _rep = em_options.sampler_rep(method, mcmc_rep)
+                    if _rep is not None:
+                        invert_kwargs["rep"] = _rep
                     if _pin_truth_ec is not None:
                         _truth_t = _pin_truth_ec[min(t_idx, _pin_truth_ec.shape[0] - 1)]
                         _mat = np.tile(np.asarray(conds0, dtype=float), (_truth_t.shape[0], 1))
@@ -3318,6 +3332,9 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                     "drop_coils": DROP_COILS,
                     "bnds": bnds_list_diag,
                 }
+                _rep_d = em_options.sampler_rep(meta["method"], mcmc_rep)
+                if _rep_d is not None:
+                    invert_kwargs_diag["rep"] = _rep_d
                 tasks.append((
                     global_task_idx_diag,
                     file_path_diag,
@@ -5589,6 +5606,12 @@ if __name__ == "__main__":
              "no sweep) otherwise.",
     )
     parser.add_argument(
+        "--mcmc-rep", type=int, default=None, metavar="N",
+        help="Repetitions of the spotpy sampler (EMagPy 'rep') per measurement point for MCMC / DREAM / SCEUA / "
+             "ROPE (>= 100). Default: MCMC 500, DREAM 500, SCEUA 1000, ROPE keeps EMagPy's 100. MCMC at 500 "
+             "already covers ~94 %% of the true values with +/- 2 posterior std; 5000 costs 9x more. "
+             "Overrides the scenario's 'mcmc_rep'.")
+    parser.add_argument(
         "--k-selection", choices=list(lmap.K_SELECTION_CHOICES), default=None,
         help="How Step 5 selects the stack depth K. 'global' (default): minimum probe RMSE "
              "of the pooled per-horizon Waxman-Smits fit of each stack. 'localized-loo': "
@@ -5838,6 +5861,7 @@ if __name__ == "__main__":
              ws_map_calibration=args.ws_map_calibration,
              ws_spatial=args.ws_spatial,
              k_selection=args.k_selection,
+             mcmc_rep=args.mcmc_rep,
              em_footprint_diagnostic=args.em_footprint_diagnostic,
              quick=args.quick, quick_epochs=args.quick_epochs,
              stage=args.stage, calibration=args.calibration, em_njobs=args.em_njobs,

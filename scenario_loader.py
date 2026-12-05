@@ -304,6 +304,11 @@ class ScenarioConfig:
     filter_percentile_qmax: float | None = 95.0
     """EM preprocessing (real mode): readings above this percentile are dropped; null = no upper cut."""
 
+    mcmc_rep: int | None = None
+    """Repetitions of a spotpy sampler (MCMC / DREAM / SCEUA / ROPE) per measurement point (EMagPy ``rep``). None =
+    em_options.DEFAULT_SAMPLER_REP (MCMC 500, DREAM 500, SCEUA 1000; ROPE keeps EMagPy's 100). The CLI
+    ``--mcmc-rep`` wins."""
+
     k_selection: str | None = None
     """Step 5 selection of the stack depth K_stack: ``global`` / ``localized-loo`` (None = global). The CLI
     ``--k-selection`` wins. ``localized-loo`` needs a localized bandwidth (or sweep)."""
@@ -893,6 +898,10 @@ def _validate(name: str, raw: dict) -> None:
             f"got {data_source!r}."
         )
 
+    mr = raw.get("mcmc_rep")
+    if mr is not None and (not isinstance(mr, int) or isinstance(mr, bool) or mr < 100):
+        raise ValueError(f"Scenario '{name}': mcmc_rep must be an integer >= 100 (fewer repetitions return no "
+                         f"samples for DREAM), got {mr!r}.")
     if raw.get("k_selection") not in (None, "global", "localized-loo"):
         raise ValueError(f"Scenario '{name}': k_selection must be 'global' or 'localized-loo', "
                          f"got {raw.get('k_selection')!r}.")
@@ -1641,6 +1650,7 @@ def load_scenario(
         filter_percentile_qmin = raw.get("filter_percentile_qmin", 5.0),
         filter_percentile_qmax = raw.get("filter_percentile_qmax", 95.0),
         rolling_mean_window    = raw.get("rolling_mean_window", 5),
+        mcmc_rep               = raw.get("mcmc_rep", None),
         k_selection            = raw.get("k_selection", None),
         time_tolerance_days = float(raw.get("time_tolerance_days", 1.0)),
         em_unit           = str(raw.get("em_unit", "ppt")),

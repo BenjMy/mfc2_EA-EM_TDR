@@ -70,6 +70,9 @@ import sys
 EM_PRESETS: dict[str, dict] = {
     "lbfgsb": {"method": "L-BFGS-B"},
     "lbfgsbfix": {"method": "L-BFGS-B", "fixed_depths": True},
+    "mcmc": {"method": "MCMC"},                 # DEFAULT of the hypotheses / real runs: per-point posterior std (k.pstds)
+    "mcmcfix": {"method": "MCMC", "fixed_depths": True},
+    "dream": {"method": "DREAM"},               # works, but under-dispersed (fig3_emagpy_samplers.png); optional
     "rope": {"method": "ROPE"},                 # the old solver, optional (random sampler, rep = 100: does not fit)
     "base": {},                                 # no override: the scenario file's own method / depths
 }
@@ -78,8 +81,54 @@ EM_CHOICES = tuple(EM_PRESETS)
 DEFAULT_EM = "base"             # 'no override' (legacy tag: names / files without suffix); NOT the CLI default
 # CLI defaults (``--em-method`` omitted):
 STUDY_DEFAULT_EM = "lbfgsbfix"  # synthetic studies (swc probes study): free-depth scenarios -> fixed depths at the truth
-RUN_DEFAULT_EM = "lbfgsb"       # hypotheses / real-data studies: the scenario's own depth mode (real ones are fixed)
+RUN_DEFAULT_EM = "mcmc"         # hypotheses / real-data studies: the scenario's own depth mode (real ones are fixed)
 MCMC_FAMILY = frozenset({"MCMC", "ROPE", "DREAM", "SCEUA"})   # random samplers (same set as run_pipeline.py)
+
+# Samplers whose result does not depend on the alpha / beta / gamma smoothing grid or on the start model in a way
+# that is worth an ensemble axis: with a fixed seed, changing alpha 0.001 -> 5 moves the MCMC result no more than
+# changing the seed does, and the start model is not used by the sampler (uniform prior on cond_ranges).  An
+# ensemble over these axes is then only a set of noisy replicates of an expensive sampler, so the pipeline
+# collapses them (see collapse_sampler_grid).  ROPE is kept apart: it is the one sampler EMagPy documents as
+# supporting the smoothing.
+SMOOTHING_FREE_SAMPLERS = frozenset({"MCMC", "DREAM", "SCEUA"})
+# Repetitions of the spotpy sampler per measurement point (EMagPy ``rep``, its own default is 100).  MCMC at 500
+# already gave ~94 % of the true values inside +/- 2 pstd (5000: 91 %, 9x the cost); DREAM stops soon after it
+# converges.  ROPE is absent on purpose: it keeps EMagPy's default unless --mcmc-rep is given.
+DEFAULT_SAMPLER_REP = {"MCMC": 500, "DREAM": 500, "SCEUA": 1000}
+MIN_SAMPLER_REP = 100
+
+
+def sampler_rep(method: str, explicit: int | None = None) -> int | None:
+    """``rep`` to pass to ``Problem.invert`` for ``method`` (None = leave EMagPy's default).
+
+    ``explicit`` (``--mcmc-rep`` / scenario ``mcmc_rep``) wins for every sampler of MCMC_FAMILY; scipy methods
+    never get a ``rep``.
+    """
+    if method not in MCMC_FAMILY:
+        return None
+    if explicit is not None:
+        return int(explicit)
+    return DEFAULT_SAMPLER_REP.get(method)
+
+
+def collapse_sampler_grid(alphas, betas, gammas, methods, cond_sets):
+    """Collapse the axes a smoothing-free sampler ignores.
+
+    If EVERY method in ``methods`` is in SMOOTHING_FREE_SAMPLERS: alpha -> the middle value of the list, beta and
+    gamma -> their first value, start conductivities -> the first set.  Anything else (an optimiser, ROPE, or a
+    mix) is returned unchanged.  Returns ``(alphas, betas, gammas, cond_sets, note)``; ``note`` is '' when
+    nothing changed, else a one-line explanation for the log.
+    """
+    if not methods or not set(methods) <= SMOOTHING_FREE_SAMPLERS:
+        return list(alphas), list(betas), list(gammas), list(cond_sets), ""
+    a, b, g, c = list(alphas), list(betas), list(gammas), list(cond_sets)
+    n_before = len(a) * len(b) * len(g) * len(c)
+    a = [a[len(a) // 2]]
+    b, g, c = b[:1], g[:1], c[:1]
+    note = (f"{sorted(set(methods))} ignore the alpha / beta / gamma smoothing and the start model: grid collapsed "
+            f"from {n_before} to 1 member per forward model (alpha = {a[0]:g}, beta = {b[0]:g}, gamma = {g[0]:g}). "
+            "The uncertainty is the per-point posterior std of the sampler (mcmc_conductivity_pstd.npy).")
+    return a, b, g, c, note
 
 _PATH_KEYS = ("cache_tag", "output_dir")
 
@@ -164,7 +213,8 @@ def add_em_arg(ap: argparse.ArgumentParser, *, multiple: bool = False, default: 
         raise ValueError(f"default {default!r} not in the allowed choices {allowed}")
     help_ = (f"EM inversion solver of every generated scenario (default: {default}): "
              "lbfgsb = L-BFGS-B, the scenario's depth mode | lbfgsbfix = L-BFGS-B with fixed depths (fastest; "
-             "for the synthetic free-depth scenarios) | rope = the old ROPE sampler (optional; does not fit "
+             "for the synthetic free-depth scenarios) | mcmc / mcmcfix / dream = random samplers with a per-point posterior std (mcmc is the default of the "
+             "hypotheses; the smoothing grid is collapsed) | rope = the old ROPE sampler (optional; does not fit "
              "the data, see em_options.py) | base = leave the scenario file's own method untouched")
     if multiple:
         ap.add_argument("--em-method", nargs="+", choices=allowed, default=None, help=help_ + ". Several = a factor")

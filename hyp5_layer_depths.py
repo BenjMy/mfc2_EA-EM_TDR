@@ -14,8 +14,10 @@ model, but their members spread (a factor ~2 in EC in the synthetic diagnosis) a
 member can be worse than the ensemble mean. This script puts the RMSE at the TDR probes of both modes
 side by side.
 
-``--em-method`` accepts lbfgsb (default), rope and base; ``lbfgsbfix`` is NOT offered because it forces
-``fixed_depths = true`` and would cancel the factor under test.
+``--em-method`` accepts mcmc (default), lbfgsb, dream, rope and base; ``lbfgsbfix`` / ``mcmcfix`` are NOT
+offered because they force ``fixed_depths = true`` and would cancel the factor under test. MCMC and DREAM
+ignore the alpha / beta / gamma grid and the start model, so the ensemble is collapsed to one member per
+forward model (em_options.collapse_sampler_grid); the uncertainty is the per-point posterior std.
 
 Per mode: one calibrated scenario and one n_free = 0 reference (all four WS parameters pinned; shares the
 mode's Step 1 cache). Step 1 depends on the depth mode, so each mode has its OWN cache / run folder.
@@ -41,7 +43,7 @@ QUESTION = "Does inverting the layer interface depths (free) beat fixing them at
 TAG = "hyp5"
 OUT_DIR = os.path.join(hc.OUT_ROOT, "hyp5_layer_depths")
 DEPTH_MODES = {"fixed": "interfaces fixed at depths0", "free": "interfaces inverted, start at depths0"}
-EM_CHOICES = ("lbfgsb", "rope", "base")     # no lbfgsbfix: it would override fixed_depths
+EM_CHOICES = ("mcmc", "lbfgsb", "dream", "rope", "base")   # no lbfgsbfix / mcmcfix: they would override fixed_depths
 PARENT = "real_depth_parent"
 SUMMARY_COLUMNS = ["scenario", "depth_mode", "k0"]
 

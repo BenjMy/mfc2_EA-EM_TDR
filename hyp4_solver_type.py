@@ -2,9 +2,12 @@
 """
 hyp4_solver_type.py -- HYPOTHESIS 4 on the REAL data (or the synthetic mirror, ``--data synthetic``).
 
-QUESTION: does the EM inversion solver alone change the calibration? ROPE (random sampler, EMagPy
-default ``rep = 100``) against L-BFGS-B (deterministic), with EVERYTHING else identical: same base
-scenario, same layers and depth mode, same forward models, same alphas, same WS freedom.
+QUESTION: does the EM inversion solver alone change the calibration? MCMC (random sampler, ``rep = 500``,
+the default of the hypotheses) against L-BFGS-B (deterministic), with EVERYTHING else identical: same base
+scenario, same layers and depth mode, same forward models, same WS freedom. ``--solvers`` also accepts dream
+and rope. MCMC / DREAM ignore the alpha / beta / gamma grid and the start model, so their ensemble is
+collapsed to one member per forward model while L-BFGS-B keeps the scenario's alpha grid (the comparison is
+the solver as it is run, not the same number of members).
 
 ``diagnose_ec_inversion.py`` found ROPE does not fit the synthetic data (ECa misfit ~600 %, K = 0 floor
 0.13-0.15 m3/m3) while L-BFGS-B does (misfit ~5 %, floor ~0.02). This script asks the same question
@@ -40,10 +43,14 @@ import sys
 import em_options
 import hyp_common as hc
 
-QUESTION = "Does the EM inversion solver (ROPE or L-BFGS-B) change the calibration, everything else equal?"
+QUESTION = "Does the EM inversion solver (MCMC, DREAM, ROPE or L-BFGS-B) change the calibration, everything else equal?"
 TAG = "hyp4"
 OUT_DIR = os.path.join(hc.OUT_ROOT, "hyp4_solver_type")
-SOLVERS = {"rope": "ROPE (random sampler, rep = 100)", "lbfgsb": "L-BFGS-B (deterministic)"}
+SOLVERS = {"mcmc": "MCMC (random sampler, per-point posterior std; default of the hypotheses)",
+           "lbfgsb": "L-BFGS-B (deterministic)",
+           "dream": "DREAM (random sampler, under-dispersed)",
+           "rope": "ROPE (random sampler, rep = 100)"}
+DEFAULT_SOLVERS = ("mcmc", "lbfgsb")       # the two worth comparing; dream / rope on request
 EM_CHOICES: tuple[str, ...] = ()           # no --em-method: the solver is the factor (see run_all_hypotheses)
 PARENT = "real_solver_parent"
 SUMMARY_COLUMNS = ["scenario", "solver", "k0"]
@@ -92,8 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_argument_group("this study: solver type")
-    g.add_argument("--solvers", nargs="+", default=list(SOLVERS), choices=list(SOLVERS), metavar="SOLVER",
-                   help="EM solvers to compare (default: both). " + "; ".join(f"{k} = {v}" for k, v in SOLVERS.items()))
+    g.add_argument("--solvers", nargs="+", default=list(DEFAULT_SOLVERS), choices=list(SOLVERS), metavar="SOLVER",
+                   help="EM solvers to compare (default: mcmc lbfgsb). " + "; ".join(f"{k} = {v}" for k, v in SOLVERS.items()))
     hc.add_k0_arg(ap)
     hc.add_common_args(ap, default_out_dir=OUT_DIR, em_choices=EM_CHOICES)
     args = hc.parse_args(ap, argv)

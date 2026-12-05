@@ -133,6 +133,8 @@ def passthrough_args(args: argparse.Namespace) -> list[str]:
         out += ["--beta", *[f"{b:g}" for b in args.beta]]
     if getattr(args, "k_selection", None):
         out += ["--k-selection", args.k_selection]
+    if getattr(args, "mcmc_rep", None) is not None:
+        out += ["--mcmc-rep", str(args.mcmc_rep)]
     return out
 
 
@@ -255,6 +257,9 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_out_dir: str,
                    help="lateral-smoothing values of the EM inversion to sweep, e.g. --beta 0 0.1 0.5 "
                         "(same as '-- --beta ...'; default: the scenario's, else em_options.DEFAULT_BETA_SWEEP). "
                         "Every value multiplies the number of Step 1 inversions.")
+    g.add_argument("--mcmc-rep", type=int, default=None, metavar="N",
+                   help="repetitions of the spotpy sampler per point for MCMC / DREAM / SCEUA / ROPE (>= 100; default "
+                        "MCMC 500, DREAM 500, SCEUA 1000, ROPE keeps EMagPy's 100)")
     g.add_argument("--k-selection", choices=K_SELECTION_CHOICES, default=None,
                    help="Step 5 selection of the stack depth K_stack (number of averaged ensemble members; not "
                         "the number of free WS parameters): global (default) or localized-loo (needs a "
