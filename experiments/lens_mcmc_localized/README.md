@@ -10,6 +10,7 @@ They were run in a scratch sandbox: paths such as `/tmp/mirror2`, `/tmp/mc`, `/t
 | `lens_fig.py` | MCMC map of the lens mirror vs truth (`fig4_lens_mcmc_map.png`) |
 | `loc_cmp.py`, `loc_fig.py` | global vs localized calibration on the first lens (`fig5_lens_localized.png`) |
 | `identifiability_fig.py`, `forward_model_test.py` | why layer 0 is biased: CS has one datum per point; FSlin does not help; `fig8_identifiability_diagnosis.png` (the repo tool is `diagnose_identifiability.py`) |
+| `rescore.py`, `rescore2.py`, `rescore_fig.py` | re-score the solver comparison and the four mirror maps against `ec_true` / `theta_noisy` (needs the mirrors regenerated with the current generator; `fig9_rescoring_ec_true.png`) |
 | `run_mirrors.sh`, `exp2.py`, `exp2_fig.py` | ramp A (sigma_s), ramp B (sigma_s + sigma_w), broad lens C: calibrate with a bandwidth sweep + fixed c, map, paired bootstrap (`fig6`, `fig7`) |
 
 Generation of the mirrors:

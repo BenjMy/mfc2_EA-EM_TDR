@@ -26,7 +26,9 @@ calibration only constrains the sum sigma_w + sigma_s (see section 3). Reproduce
 A second, separate effect: the generator forward-models the ECa from a theta with i.i.d. micro-variability
 (sigma = 0.015) but used to save only the deterministic theta, so scoring against it has an **irreducible floor of
 about 5.2 mS/m RMSE** (almost no bias) on the lens mirror. The generator now also saves the EC that generated the
-data (`*_ec_true.npy`).
+data (`*_ec_true.npy`). **Re-scored against it (T1, done)** the floor turns out to explain little: every solver's
+RMSE only falls from about 10.7 to 9.8 mS/m, while the error is concentrated in layer 0 (RMSE 13.7, bias +9.7 mS/m)
+and layer 1 is recovered to 1.9 mS/m (it looked like 5 mS/m against the old target). See `fig9_rescoring_ec_true.png`.
 
 ## 2. Corrections to earlier statements
 
@@ -54,13 +56,14 @@ because layer 0 then cannot absorb its EC error. Interpret the maps of the sum, 
 | I1 | Generator saves the exact EM-inversion target: `*_ec_true.npy` (EC from the noisy theta), `*_ec_det.npy`, `*_theta_noisy.npy` | `generate_synthetic_real_mirror.py` |
 | I2 | Identifiability diagnostic: frequency spread, layer sensitivities, noise-free / noisy recovery per layer, start-model independence, verdict | `diagnose_identifiability.py` |
 | I3 | Hint after the localized bandwidth sweep: "LOO-CV still falling at the largest candidate" / "interior optimum" (heuristic from the 4 mirrors tested) | `step2_petro.bandwidth_sweep_hint` |
+| I4 (= T1) | Re-scoring of the solver comparison and of the four mirror maps against `ec_true` / `theta_noisy` (results in section 1 and 5) | `experiments/lens_mcmc_localized/rescore*.py`, `fig9_rescoring_ec_true.png` |
 | tests | 9 tests incl. an end-to-end generator run | `tests/test_identifiability.py` |
 
 ## 5. To do, in suggested order
 
 | # | Improvement | Why / expected effect | How to test | Risk |
 |---|---|---|---|---|
-| T1 | **Score against `ec_true`** instead of the deterministic truth; redo the solver comparison and the global-vs-localized tests | removes the 5.2 mS/m floor; shows how much of the layer-0 error is real | `experiments/lens_mcmc_localized/sampler_check.py` + `exp2.py` with `*_ec_true.npy` | none (analysis only) |
+| T1 | **DONE.** Score against `ec_true` instead of the deterministic truth; redo the solver comparison and the global-vs-localized tests | measured: solver RMSE 10.7 -> 9.8; layer 0 RMSE 13.7 (bias +9.7), layer 1 1.9; map layer 1 5.1 -> 2.3 over the 4 mirrors; MCMC +/-2 pstd coverage 91 -> 96 % (DREAM 67 -> 80 %, ROPE 16 -> 28 %); pstd coverage of the map vs `ec_true` 87-94 % in layer 0 and 100 % in layer 1; localization conclusions unchanged against `theta_noisy` (ramp B -0.011 [-0.014, -0.009] m3/m3, others none or worse) | `rescore.py`, `rescore2.py`, `rescore_fig.py` | none; regenerating the mirrors reproduced the EM CSVs byte for byte, so the earlier runs stay valid |
 | T2 | **Constrain layer 0 with the TDR**: prior (or penalty) on EC of layer 0 from the shallow probe through Waxman-Smits, or a joint EC-theta inversion | adds the missing information where it lives (probes are in layer 0 at 15 cm) | identifiability tool with a prior term; mirror B: EC error of layer 0 vs `ec_true`, theta RMSE layer 0 | priors from only 20 stations; extrapolation between them |
 | T3 | **More geometries** in the data (VCP, other heights or spacings): the only thing that physically adds depth information | frequency does not (FSlin test) | add `--coils` to the generator and the tool; check the noise-free recovery of layer 0 | needs matching real data; real GEM-2 has one geometry |
 | T4 | **Lateral and time regularisation** (beta, gamma) with L-BFGS-B | ties neighbouring points / epochs; MCMC ignores it | extend the tool to a 2-D layout; compare layer-0 error vs beta, gamma | may smear real contrasts |
