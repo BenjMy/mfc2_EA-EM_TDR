@@ -1729,6 +1729,32 @@ def plot_bandwidth_sweep(
     print(f"[PLOT] Bandwidth sweep exported to '{output_path}'")
 
 
+def bandwidth_sweep_hint(bandwidths: Sequence[float], loo_rmses: Sequence[float]) -> str:
+    """One-line reading of a leave-one-probe-out bandwidth sweep ('' if there is nothing to say).
+
+    In the lens / ramp mirror tests the localized calibration only beat the global one when the sweep had an
+    INTERIOR optimum; when LOO-CV kept falling up to the largest candidate, the localized map was no better
+    than the global fit (c large enough = global). This is a heuristic on one set of synthetic tests, not a
+    guarantee.
+    """
+    pairs = sorted((float(b), float(r)) for b, r in zip(bandwidths, loo_rmses) if np.isfinite(r))
+    if len(pairs) < 3:
+        return ""
+    bw = [b for b, _ in pairs]
+    rm = [r for _, r in pairs]
+    i = int(np.argmin(rm))
+    if i == len(pairs) - 1:
+        return (f"LOO-CV is still falling at the LARGEST candidate (c={bw[-1]:g}): the data show no evidence of "
+                "parameters varying at the probe spacing, so the localized map is unlikely to beat the global "
+                "fit. Add larger candidates to confirm, or use the global calibration.")
+    if i == 0:
+        return (f"The SMALLEST candidate (c={bw[0]:g}) is best: add smaller bandwidths (or check the probe "
+                "spacing).")
+    gain = (rm[-1] - rm[i]) / rm[-1] * 100.0
+    return (f"Interior optimum at c={bw[i]:g} ({gain:.1f} % lower LOO-CV RMSE than the largest candidate "
+            f"c={bw[-1]:g}): the probes support a spatially varying calibration.")
+
+
 def run_bandwidth_sweep(
     sigma_b_reference: np.ndarray,
     sample_positions: Sequence[int],
@@ -1810,6 +1836,9 @@ def run_bandwidth_sweep(
     best = min(valid, key=lambda r: r.loo_rmse)
     print(f"[BANDWIDTH SWEEP] Recommended bandwidth: c={best.bandwidth:g} "
           f"(pooled LOO-CV RMSE={best.loo_rmse:.5f} m³/m³)")
+    _hint = bandwidth_sweep_hint([r.bandwidth for r in sweep_results], [r.loo_rmse for r in sweep_results])
+    if _hint:
+        print(f"[BANDWIDTH SWEEP][HINT] {_hint}")
 
     if generate_plots:
         plot_bandwidth_sweep(

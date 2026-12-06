@@ -575,8 +575,10 @@ def generate_em_surveys(outdir: str, scale: float, max_points: int,
         # Deterministic ground truth (no noise) -- saved for scoring, NOT
         # fed to the pipeline. This is the recoverable signal; the noisy
         # theta_layers below (used for forward-modeling EC) additionally
-        # includes i.i.d. micro-variability that no inversion could recover
-        # anyway, so it isn't a meaningful scoring target.
+        # includes i.i.d. micro-variability (sigma = 0.015 in theta, ~20 % in EC at theta = 0.2)
+        # that no inversion could recover: scoring an inversion against the deterministic EC has an
+        # irreducible floor (~5 mS/m RMSE on the lens mirror). The EC that ACTUALLY generated the ECa is
+        # saved as ``*_ec_true.npy`` below: it is the exact target of the EM inversion.
         theta_layers_det = np.stack(
             [theta_truth_deterministic(x, y, l, iso_date) for l in range(N_LAYERS)],
             axis=1,
@@ -595,6 +597,11 @@ def generate_em_surveys(outdir: str, scale: float, max_points: int,
             [theta_truth(x, y, l, iso_date, rng) for l in range(N_LAYERS)], axis=1
         )  # (n_points, n_layers)
         ec_layers = forward_waxman_smits(theta_layers, x, y)  # mS/m
+        # exact EM-inversion target (the EC the ECa were forward-modelled from, micro-variability included),
+        # its deterministic counterpart, and the noisy theta behind it
+        np.save(os.path.join(gt_dir, f"{gt_stem}_ec_true.npy"), ec_layers)
+        np.save(os.path.join(gt_dir, f"{gt_stem}_ec_det.npy"), forward_waxman_smits(theta_layers_det, x, y))
+        np.save(os.path.join(gt_dir, f"{gt_stem}_theta_noisy.npy"), theta_layers)
 
         eca_mS_m = np.zeros((n_points, len(GEM2_COILS)), dtype=float)
         depths_row = np.array(DEPTHS0, dtype=float)
