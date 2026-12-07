@@ -134,6 +134,29 @@ def refine(ec: np.ndarray, pos: np.ndarray, tim: np.ndarray, lay: np.ndarray, th
                      w_ratio=float(w_ratio))
 
 
+def refine_ensemble(models: np.ndarray, pos, tim, lay, theta, a: float = 0.5, m: float = 3.0,
+                    w_ratio: float | None = None, depth: float = 0.225) -> tuple[np.ndarray, list[dict]]:
+    """``refine`` applied to every member of an ensemble ``models`` (n_members, n_time, n_point, 2).
+
+    A member without enough station data (``refine`` raises ValueError) is returned unchanged and flagged with
+    ``info['skipped'] = <reason>``. ``w_ratio`` is computed once (CS weights) when not given.
+    """
+    models = np.asarray(models, float)
+    if models.ndim != 4 or models.shape[-1] != 2:
+        raise ValueError(f"models must be (n_members, n_time, n_point, 2), got {models.shape}")
+    if w_ratio is None:
+        w_ratio = cs_weight_ratio(depth)
+    out = models.copy()
+    infos: list[dict] = []
+    for i in range(models.shape[0]):
+        try:
+            out[i], info = refine(models[i], pos, tim, lay, theta, a, m, w_ratio=w_ratio)
+        except ValueError as exc:
+            info = dict(skipped=str(exc))
+        infos.append(info)
+    return out, infos
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("output_model", help="a pipeline output_model/ directory (ec_optimal.npy + tdr_train_*.npy)")

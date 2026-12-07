@@ -109,6 +109,7 @@ WS_MAP_CALIBRATION=""
 WS_SPATIAL=""
 K_SELECTION=""
 MCMC_REP=""
+LAYER0_PRIOR=""
 EM_FOOTPRINT_DIAGNOSTIC=false
 QUICK=false
 QUICK_EPOCHS=""
@@ -340,6 +341,11 @@ Inversion options (override the scenario JSON's param_grid / gamma):
                           for MCMC / DREAM / SCEUA / ROPE, an integer >= 100. Default:
                           MCMC 500, DREAM 500, SCEUA 1000; ROPE keeps EMagPy's 100.
                           Overrides 'mcmc_rep' in the scenario.
+      --layer0-prior {off,tdr}
+                          'tdr': before Step 2 constrain the EC of the top layer with the TDR
+                          (layer0_prior.py: K from layer 1 through Waxman-Smits, EC0 = f(EC1)
+                          learned at the stations). Two layers, CS, fixed depth and TDR in both
+                          layers only; otherwise skipped with a warning. Default off.
       --em-footprint-diagnostic
                           Compute a McNeill-type depth-weighted "effective
                           EM theta" per probe and report its discrepancy
@@ -695,6 +701,11 @@ while [[ $# -gt 0 ]]; do
             esac
             [[ "${WS_SPATIAL}" =~ ^(global|localized)$ ]] \
                 || die "--ws-spatial must be global or localized, got '${WS_SPATIAL}' (voronoi / idw are comparison-only, not selectable)"
+            shift 2 ;;
+        --layer0-prior)
+            LAYER0_PRIOR="${2:?'--layer0-prior requires off or tdr'}"
+            [[ "${LAYER0_PRIOR}" == "off" || "${LAYER0_PRIOR}" == "tdr" ]] \
+                || die "--layer0-prior must be 'off' or 'tdr', got '${LAYER0_PRIOR}'"
             shift 2 ;;
         --mcmc-rep)
             MCMC_REP="${2:?'--mcmc-rep requires an integer >= 100'}"
@@ -1082,6 +1093,9 @@ fi
 if [[ -n "${WS_SPATIAL}" ]]; then
     INVERSION_OVERRIDE_ARGS+=(--ws-spatial "${WS_SPATIAL}")
 fi
+if [[ -n "${LAYER0_PRIOR}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--layer0-prior "${LAYER0_PRIOR}")
+fi
 if [[ -n "${MCMC_REP}" ]]; then
     INVERSION_OVERRIDE_ARGS+=(--mcmc-rep "${MCMC_REP}")
 fi
@@ -1200,6 +1214,7 @@ cat >> "${HEADER_TMP}" << MDEOF
 | ws-spatial | \`${WS_SPATIAL:-(not set: ws-map-calibration decides)}\` |
 | k-selection | \`${K_SELECTION:-global (default)}\` |
 | mcmc-rep | \`${MCMC_REP:-scenario / sampler default}\` |
+| layer0-prior | \`${LAYER0_PRIOR:-scenario default (off)}\` |
 | train-val-split | \`${TRAIN_VAL_SPLIT:-scenario default (or off)}\` |
 | em-footprint-diagnostic | \`${EM_FOOTPRINT_DIAGNOSTIC}\` |
 | quick | \`${QUICK}${QUICK_EPOCHS:+ (epochs=${QUICK_EPOCHS})}\` |

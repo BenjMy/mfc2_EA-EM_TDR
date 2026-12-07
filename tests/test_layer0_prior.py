@@ -90,3 +90,41 @@ def test_cli_writes_the_refined_map(tmp_path, capsys):
     assert new.shape == ec_inv.shape
     assert "12 stations" in capsys.readouterr().out
     assert lp.main([str(tmp_path / "nope")]) == 1
+
+
+# ----------------------------------------------------------------------------- ensemble helper and plumbing
+def test_refine_ensemble_applies_to_every_member_and_flags_skipped():
+    ec_true, ec_inv, pos, tim, lay, th = _scene()
+    ens = np.stack([ec_inv, ec_inv * 1.0])
+    new, infos = lp.refine_ensemble(ens, pos, tim, lay, th, A, M, w_ratio=WR)
+    assert new.shape == ens.shape and len(infos) == 2 and all("coef" in i for i in infos)
+    np.testing.assert_allclose(new[0], new[1])
+    assert np.sqrt(((new[0] - ec_true)[..., 0] ** 2).mean()) < 4.0
+    few, infos = lp.refine_ensemble(ens, pos[:4], tim[:4], lay[:4], th[:4], A, M, w_ratio=WR)
+    np.testing.assert_allclose(few, ens)                                  # unchanged
+    assert all("skipped" in i for i in infos)
+    with pytest.raises(ValueError, match="n_members"):
+        lp.refine_ensemble(ec_inv, pos, tim, lay, th, A, M, w_ratio=WR)
+
+
+def test_scenario_field_and_cli_plumbing(tmp_path):
+    import json
+    import subprocess
+    import scenario_loader as sl
+    cfg = json.load(open("ensemble_scenarios.json"))
+    p = tmp_path / "s.json"
+    assert sl.load_scenario("2d", config_path="ensemble_scenarios.json").layer0_prior == "off"
+    cfg["2d"]["layer0_prior"] = "tdr"
+    p.write_text(json.dumps(cfg))
+    assert sl.load_scenario("2d", config_path=str(p)).layer0_prior == "tdr"
+    cfg["2d"]["layer0_prior"] = "yes"
+    p.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="layer0_prior"):
+        sl.load_scenario("2d", config_path=str(p))
+    r = subprocess.run(["bash", "run_one_scenario.sh", "--layer0-prior", "bad"], capture_output=True, text=True)
+    assert r.returncode != 0 and "--layer0-prior must be" in (r.stdout + r.stderr)
+    import argparse
+    import hyp_common as hc
+    ap = argparse.ArgumentParser()
+    hc.add_common_args(ap, default_out_dir="x")
+    assert hc.passthrough_args(hc.parse_args(ap, ["--layer0-prior", "tdr"])) == ["--layer0-prior", "tdr"]

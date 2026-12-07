@@ -1579,6 +1579,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
          ws_spatial_shrinkage: float = 1.0,
          k_selection: str | None = None,
          mcmc_rep: int | None = None,
+         layer0_prior: str | None = None,
          em_footprint_diagnostic: bool = False,
          quick: bool = False,
          quick_epochs: int | None = None,
@@ -1848,6 +1849,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     # grid, same convention already used there for alpha/beta.
     GAMMA = PARAM_GRID["gamma"][0]
 
+    LAYER0_PRIOR = str(layer0_prior if layer0_prior is not None else getattr(cfg, "layer0_prior", "off"))
     if mcmc_rep is None:                          # CLI > scenario field > em_options.sampler_rep default
         mcmc_rep = getattr(cfg, "mcmc_rep", None)
     if k_selection is None:                       # CLI > scenario field > global (resolve_k_selection)
@@ -4526,6 +4528,45 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         # -----------------------------------------------------------------------
         # STEP 2 — WAXMAN-SMITS PETROPHYSICAL CALIBRATION
         # -----------------------------------------------------------------------
+        # -----------------------------------------------------------------------
+        # OPTIONAL: constrain the top-layer EC with the TDR (layer0_prior.py, improvement T2)
+        # The EM data are one datum per point under CS, so the top layer is not identifiable and the inversion leaves
+        # it biased (+10 mS/m on the mirrors). Training TDR only (the validation subset was split off above).
+        # -----------------------------------------------------------------------
+        if LAYER0_PRIOR == "tdr":
+            _l0_why = None
+            _models_arr = np.asarray(models_clean)
+            if _models_arr.ndim != 4 or _models_arr.shape[-1] != 2:
+                _l0_why = f"needs (members, time, points, 2 layers), got shape {_models_arr.shape}"
+            elif not (FIXED_DEPTHS if isinstance(FIXED_DEPTHS, bool) else all(FIXED_DEPTHS)) or len(DEPTHS0) != 1:
+                _l0_why = "needs ONE fixed layer boundary (CS weights are computed for it)"
+            elif probe_layer_indices is None:
+                _l0_why = "the TDR observations carry no layer index"
+            elif LAB_P0 is None or len(LAB_P0) < 2:
+                _l0_why = "the scenario has no lab_p0 (a, m, ...) to link EC and water content"
+            elif not all(str(f).upper() == "CS" for f in PARAM_GRID.get("forwardModel", ["CS"])):
+                _l0_why = "only valid for the CS forward model (the response is linear in the conductivities)"
+            if _l0_why is not None:
+                print(f"[LAYER0 PRIOR][WARN] skipped: {_l0_why}.")
+            else:
+                import layer0_prior as _l0
+                _a, _m = float(LAB_P0[0]), float(LAB_P0[1])
+                models_clean, _l0_info = _l0.refine_ensemble(
+                    _models_arr, np.asarray(sample_positions, dtype=int), np.asarray(sample_times, dtype=int),
+                    np.asarray(probe_layer_indices, dtype=int), np.asarray(theta_obs, dtype=float),
+                    a=_a, m=_m, depth=float(DEPTHS0[0]))
+                _done = [i for i in _l0_info if "skipped" not in i]
+                print(f"[LAYER0 PRIOR] TDR prior applied to {len(_done)}/{len(_l0_info)} member(s) (a={_a:g}, m={_m:g}): "
+                      + (f"stations={_done[0]['n_stations']}, station-epochs={_done[0]['n_pairs']}, mean K="
+                         f"{_done[0]['k_mean']:.0f} mS/m, ln EC0 = {_done[0]['coef'][0]:+.2f} + {_done[0]['coef'][1]:.2f} "
+                         f"ln EC1" if _done else f"no member had enough TDR ({_l0_info[0].get('skipped')})"))
+                try:
+                    import json as _json
+                    with open(os.path.join(OUTPUT_DIR, "layer0_prior.json"), "w", encoding="utf-8") as _f:
+                        _json.dump(_l0_info, _f, indent=1, default=float)
+                except OSError as _e:
+                    print(f"[LAYER0 PRIOR][WARN] could not write layer0_prior.json: {_e}")
+
         reporter.end_step("Step 1")
 
         reporter.step("Step 2", "Waxman-Smits petrophysical calibration")
@@ -5606,6 +5647,12 @@ if __name__ == "__main__":
              "no sweep) otherwise.",
     )
     parser.add_argument(
+        "--layer0-prior", choices=["off", "tdr"], default=None,
+        help="'tdr': before Step 2 constrain the EC of the top layer with the TDR (layer0_prior.py): K = sigma_w + "
+             "sigma_s from layer 1, EC0 = f(EC1) learned at the stations, layer 1 re-balanced. Two layers, CS, fixed "
+             "depth and TDR in both layers only (else skipped with a warning). Overrides the scenario's "
+             "'layer0_prior' (default off).")
+    parser.add_argument(
         "--mcmc-rep", type=int, default=None, metavar="N",
         help="Repetitions of the spotpy sampler (EMagPy 'rep') per measurement point for MCMC / DREAM / SCEUA / "
              "ROPE (>= 100). Default: MCMC 500, DREAM 500, SCEUA 1000, ROPE keeps EMagPy's 100. MCMC at 500 "
@@ -5862,6 +5909,7 @@ if __name__ == "__main__":
              ws_spatial=args.ws_spatial,
              k_selection=args.k_selection,
              mcmc_rep=args.mcmc_rep,
+             layer0_prior=args.layer0_prior,
              em_footprint_diagnostic=args.em_footprint_diagnostic,
              quick=args.quick, quick_epochs=args.quick_epochs,
              stage=args.stage, calibration=args.calibration, em_njobs=args.em_njobs,

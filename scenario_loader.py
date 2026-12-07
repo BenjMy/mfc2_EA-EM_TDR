@@ -309,6 +309,12 @@ class ScenarioConfig:
     em_options.DEFAULT_SAMPLER_REP (MCMC 500, DREAM 500, SCEUA 1000; ROPE keeps EMagPy's 100). The CLI
     ``--mcmc-rep`` wins."""
 
+    layer0_prior: str = "off"
+    """``tdr``: before Step 2, constrain the EC of the top layer with the TDR (layer0_prior.py: K from layer 1
+    through Waxman-Smits, EC0 = f(EC1) learned at the stations, layer 1 re-balanced). Two layers, CS forward model,
+    fixed depth and TDR in both layers only; otherwise it is skipped with a warning. The CLI
+    ``--layer0-prior`` wins."""
+
     k_selection: str | None = None
     """Step 5 selection of the stack depth K_stack: ``global`` / ``localized-loo`` (None = global). The CLI
     ``--k-selection`` wins. ``localized-loo`` needs a localized bandwidth (or sweep)."""
@@ -902,6 +908,8 @@ def _validate(name: str, raw: dict) -> None:
     if mr is not None and (not isinstance(mr, int) or isinstance(mr, bool) or mr < 100):
         raise ValueError(f"Scenario '{name}': mcmc_rep must be an integer >= 100 (fewer repetitions return no "
                          f"samples for DREAM), got {mr!r}.")
+    if raw.get("layer0_prior", "off") not in ("off", "tdr"):
+        raise ValueError(f"Scenario '{name}': layer0_prior must be 'off' or 'tdr', got {raw.get('layer0_prior')!r}.")
     if raw.get("k_selection") not in (None, "global", "localized-loo"):
         raise ValueError(f"Scenario '{name}': k_selection must be 'global' or 'localized-loo', "
                          f"got {raw.get('k_selection')!r}.")
@@ -1651,6 +1659,7 @@ def load_scenario(
         filter_percentile_qmax = raw.get("filter_percentile_qmax", 95.0),
         rolling_mean_window    = raw.get("rolling_mean_window", 5),
         mcmc_rep               = raw.get("mcmc_rep", None),
+        layer0_prior           = str(raw.get("layer0_prior", "off")),
         k_selection            = raw.get("k_selection", None),
         time_tolerance_days = float(raw.get("time_tolerance_days", 1.0)),
         em_unit           = str(raw.get("em_unit", "ppt")),
