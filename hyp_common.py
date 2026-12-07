@@ -133,6 +133,8 @@ def passthrough_args(args: argparse.Namespace) -> list[str]:
         out += ["--beta", *[f"{b:g}" for b in args.beta]]
     if getattr(args, "k_selection", None):
         out += ["--k-selection", args.k_selection]
+    if getattr(args, "ws_localized_min_gain", None) is not None:
+        out += ["--ws-localized-min-gain", f"{args.ws_localized_min_gain:g}"]
     if getattr(args, "layer0_prior", None):
         out += ["--layer0-prior", args.layer0_prior]
     if getattr(args, "mcmc_rep", None) is not None:
@@ -259,6 +261,9 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_out_dir: str,
                    help="lateral-smoothing values of the EM inversion to sweep, e.g. --beta 0 0.1 0.5 "
                         "(same as '-- --beta ...'; default: the scenario's, else em_options.DEFAULT_BETA_SWEEP). "
                         "Every value multiplies the number of Step 1 inversions.")
+    g.add_argument("--ws-localized-min-gain", type=float, default=None, metavar="PCT",
+                   help="with a bandwidth sweep, keep the localized calibration only if its leave-one-probe-out gain "
+                        "over the largest candidate is >= PCT %% (else global maps); 3 is a sensible value")
     g.add_argument("--layer0-prior", choices=("off", "tdr"), default=None,
                    help="'tdr': constrain the top-layer EC with the TDR before Step 2 (layer0_prior.py; two layers, CS, "
                         "fixed depth, TDR in both layers; default off)")

@@ -1729,13 +1729,48 @@ def plot_bandwidth_sweep(
     print(f"[PLOT] Bandwidth sweep exported to '{output_path}'")
 
 
+DEFAULT_MIN_LOCALIZATION_GAIN = 3.0     # % lower LOO-CV RMSE than the largest candidate
+
+
+def bandwidth_sweep_decision(bandwidths: Sequence[float], loo_rmses: Sequence[float],
+                             min_gain_pct: float = DEFAULT_MIN_LOCALIZATION_GAIN) -> dict:
+    """Should the localized calibration be used, given a leave-one-probe-out bandwidth sweep?
+
+    ``gain`` = how much lower the best candidate's pooled LOO-CV RMSE is than the LARGEST candidate's (a large
+    enough kernel is the global fit), in %. Use the localized calibration only if ``gain >= min_gain_pct``.
+    Evidence (4 synthetic mirrors, with and without the layer-0 prior, 8 sweeps): the localized map beat the global
+    one only where the gain was 12-23 %; where it was 0-0.7 % localization changed theta RMSE by <= 0.0004 m3/m3
+    or made it worse. One synthetic study: use it as a screening rule, not a guarantee.
+
+    Returns ``dict(use_localized, bandwidth, gain, reason)``; with fewer than 3 finite candidates the CV pick is
+    kept (``use_localized=True``) because there is nothing to judge.
+    """
+    pairs = sorted((float(b), float(r)) for b, r in zip(bandwidths, loo_rmses) if np.isfinite(r))
+    if len(pairs) < 3:
+        best = min(pairs, key=lambda p: p[1])[0] if pairs else None
+        return dict(use_localized=best is not None, bandwidth=best, gain=float("nan"),
+                    reason="fewer than 3 finite candidates: nothing to judge, keeping the CV pick")
+    bw = [b for b, _ in pairs]
+    rm = [r for _, r in pairs]
+    i = int(np.argmin(rm))
+    gain = (rm[-1] - rm[i]) / rm[-1] * 100.0
+    if i == len(pairs) - 1:
+        return dict(use_localized=False, bandwidth=bw[i], gain=0.0,
+                    reason=f"LOO-CV is still falling at the largest candidate (c={bw[-1]:g}): no evidence of "
+                           "spatial variation at the probe spacing")
+    if gain < min_gain_pct:
+        return dict(use_localized=False, bandwidth=bw[i], gain=gain,
+                    reason=f"best c={bw[i]:g} is only {gain:.1f} % better than the largest candidate (c={bw[-1]:g}), "
+                           f"below the {min_gain_pct:g} % threshold")
+    return dict(use_localized=True, bandwidth=bw[i], gain=gain,
+                reason=f"c={bw[i]:g} is {gain:.1f} % better than the largest candidate (c={bw[-1]:g}) "
+                       f"(threshold {min_gain_pct:g} %)")
+
+
 def bandwidth_sweep_hint(bandwidths: Sequence[float], loo_rmses: Sequence[float]) -> str:
     """One-line reading of a leave-one-probe-out bandwidth sweep ('' if there is nothing to say).
 
-    In the lens / ramp mirror tests the localized calibration only beat the global one when the sweep had an
-    INTERIOR optimum; when LOO-CV kept falling up to the largest candidate, the localized map was no better
-    than the global fit (c large enough = global). This is a heuristic on one set of synthetic tests, not a
-    guarantee.
+    Heuristic from one set of synthetic tests (see ``bandwidth_sweep_decision``), not a guarantee.
     """
     pairs = sorted((float(b), float(r)) for b, r in zip(bandwidths, loo_rmses) if np.isfinite(r))
     if len(pairs) < 3:
@@ -1743,6 +1778,7 @@ def bandwidth_sweep_hint(bandwidths: Sequence[float], loo_rmses: Sequence[float]
     bw = [b for b, _ in pairs]
     rm = [r for _, r in pairs]
     i = int(np.argmin(rm))
+    d = bandwidth_sweep_decision(bandwidths, loo_rmses)
     if i == len(pairs) - 1:
         return (f"LOO-CV is still falling at the LARGEST candidate (c={bw[-1]:g}): the data show no evidence of "
                 "parameters varying at the probe spacing, so the localized map is unlikely to beat the global "
@@ -1750,8 +1786,10 @@ def bandwidth_sweep_hint(bandwidths: Sequence[float], loo_rmses: Sequence[float]
     if i == 0:
         return (f"The SMALLEST candidate (c={bw[0]:g}) is best: add smaller bandwidths (or check the probe "
                 "spacing).")
-    gain = (rm[-1] - rm[i]) / rm[-1] * 100.0
-    return (f"Interior optimum at c={bw[i]:g} ({gain:.1f} % lower LOO-CV RMSE than the largest candidate "
+    if not d["use_localized"]:
+        return (f"Marginal optimum at c={bw[i]:g} (only {d['gain']:.1f} % lower LOO-CV RMSE than the largest "
+                f"candidate c={bw[-1]:g}): the global calibration is probably as good.")
+    return (f"Interior optimum at c={bw[i]:g} ({d['gain']:.1f} % lower LOO-CV RMSE than the largest candidate "
             f"c={bw[-1]:g}): the probes support a spatially varying calibration.")
 
 

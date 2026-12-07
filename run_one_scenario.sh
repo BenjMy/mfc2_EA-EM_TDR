@@ -110,6 +110,7 @@ WS_SPATIAL=""
 K_SELECTION=""
 MCMC_REP=""
 LAYER0_PRIOR=""
+WS_LOCALIZED_MIN_GAIN=""
 EM_FOOTPRINT_DIAGNOSTIC=false
 QUICK=false
 QUICK_EPOCHS=""
@@ -341,6 +342,11 @@ Inversion options (override the scenario JSON's param_grid / gamma):
                           for MCMC / DREAM / SCEUA / ROPE, an integer >= 100. Default:
                           MCMC 500, DREAM 500, SCEUA 1000; ROPE keeps EMagPy's 100.
                           Overrides 'mcmc_rep' in the scenario.
+      --ws-localized-min-gain PCT
+                          With a bandwidth sweep, keep the localized calibration only if the best
+                          candidate's leave-one-probe-out RMSE is at least PCT % lower than the
+                          largest candidate's; otherwise the maps use the global fit. 3 is a
+                          sensible value. Default: always use the CV pick.
       --layer0-prior {off,tdr}
                           'tdr': before Step 2 constrain the EC of the top layer with the TDR
                           (layer0_prior.py: K from layer 1 through Waxman-Smits, EC0 = f(EC1)
@@ -701,6 +707,11 @@ while [[ $# -gt 0 ]]; do
             esac
             [[ "${WS_SPATIAL}" =~ ^(global|localized)$ ]] \
                 || die "--ws-spatial must be global or localized, got '${WS_SPATIAL}' (voronoi / idw are comparison-only, not selectable)"
+            shift 2 ;;
+        --ws-localized-min-gain)
+            WS_LOCALIZED_MIN_GAIN="${2:?'--ws-localized-min-gain requires a percentage'}"
+            [[ "${WS_LOCALIZED_MIN_GAIN}" =~ ^[0-9]*\.?[0-9]+$ ]] \
+                || die "--ws-localized-min-gain must be a number >= 0, got '${WS_LOCALIZED_MIN_GAIN}'"
             shift 2 ;;
         --layer0-prior)
             LAYER0_PRIOR="${2:?'--layer0-prior requires off or tdr'}"
@@ -1093,6 +1104,9 @@ fi
 if [[ -n "${WS_SPATIAL}" ]]; then
     INVERSION_OVERRIDE_ARGS+=(--ws-spatial "${WS_SPATIAL}")
 fi
+if [[ -n "${WS_LOCALIZED_MIN_GAIN}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--ws-localized-min-gain "${WS_LOCALIZED_MIN_GAIN}")
+fi
 if [[ -n "${LAYER0_PRIOR}" ]]; then
     INVERSION_OVERRIDE_ARGS+=(--layer0-prior "${LAYER0_PRIOR}")
 fi
@@ -1215,6 +1229,7 @@ cat >> "${HEADER_TMP}" << MDEOF
 | k-selection | \`${K_SELECTION:-global (default)}\` |
 | mcmc-rep | \`${MCMC_REP:-scenario / sampler default}\` |
 | layer0-prior | \`${LAYER0_PRIOR:-scenario default (off)}\` |
+| ws-localized-min-gain | \`${WS_LOCALIZED_MIN_GAIN:-scenario default (off)}\` |
 | train-val-split | \`${TRAIN_VAL_SPLIT:-scenario default (or off)}\` |
 | em-footprint-diagnostic | \`${EM_FOOTPRINT_DIAGNOSTIC}\` |
 | quick | \`${QUICK}${QUICK_EPOCHS:+ (epochs=${QUICK_EPOCHS})}\` |

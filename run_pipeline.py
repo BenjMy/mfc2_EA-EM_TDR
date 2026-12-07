@@ -1580,6 +1580,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
          k_selection: str | None = None,
          mcmc_rep: int | None = None,
          layer0_prior: str | None = None,
+         ws_localized_min_gain: float | None = None,
          em_footprint_diagnostic: bool = False,
          quick: bool = False,
          quick_epochs: int | None = None,
@@ -1850,6 +1851,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     GAMMA = PARAM_GRID["gamma"][0]
 
     LAYER0_PRIOR = str(layer0_prior if layer0_prior is not None else getattr(cfg, "layer0_prior", "off"))
+    WS_LOCALIZED_MIN_GAIN = (ws_localized_min_gain if ws_localized_min_gain is not None
+                             else getattr(cfg, "ws_localized_min_gain", None))
     if mcmc_rep is None:                          # CLI > scenario field > em_options.sampler_rep default
         mcmc_rep = getattr(cfg, "mcmc_rep", None)
     if k_selection is None:                       # CLI > scenario field > global (resolve_k_selection)
@@ -4795,6 +4798,19 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 reporter.metric("Step 2 LOCALIZED — sweep candidates evaluated", len(sweep_results))
                 WS_LOCALIZED_BANDWIDTH = _recommended_bandwidth
                 _bandwidth_from_sweep = True
+                if WS_LOCALIZED_MIN_GAIN is not None:
+                    _dec = step2.bandwidth_sweep_decision(
+                        [r.bandwidth for r in sweep_results], [r.loo_rmse for r in sweep_results],
+                        float(WS_LOCALIZED_MIN_GAIN))
+                    reporter.metric("Step 2 LOCALIZED — auto decision",
+                                    ("localized" if _dec["use_localized"] else "global") + f" ({_dec['reason']})")
+                    if _dec["use_localized"]:
+                        reporter.log(f"[STEP 2 LOCALIZED SWEEP] auto: keeping the localized calibration -- {_dec['reason']}.")
+                    else:
+                        reporter.log(f"[STEP 2 LOCALIZED SWEEP] auto: localized calibration NOT used -- {_dec['reason']}; "
+                                     "the maps use the global per-horizon fit.")
+                        WS_LOCALIZED_BANDWIDTH = None
+                        _bandwidth_from_sweep = False
             except Exception as e:
                 # Sweep is a tuning aid only -- never let it fail a run that
                 # would otherwise succeed; fall back to the fixed
@@ -5647,6 +5663,11 @@ if __name__ == "__main__":
              "no sweep) otherwise.",
     )
     parser.add_argument(
+        "--ws-localized-min-gain", type=float, default=None, metavar="PCT",
+        help="With a bandwidth sweep: keep the localized calibration only if the best candidate's leave-one-probe-out "
+             "RMSE is at least PCT %% lower than the largest candidate's, else use the global fit for the maps "
+             "(step2_petro.bandwidth_sweep_decision; 3 is a sensible value). Default: always use the CV pick.")
+    parser.add_argument(
         "--layer0-prior", choices=["off", "tdr"], default=None,
         help="'tdr': before Step 2 constrain the EC of the top layer with the TDR (layer0_prior.py): K = sigma_w + "
              "sigma_s from layer 1, EC0 = f(EC1) learned at the stations, layer 1 re-balanced. Two layers, CS, fixed "
@@ -5910,6 +5931,7 @@ if __name__ == "__main__":
              k_selection=args.k_selection,
              mcmc_rep=args.mcmc_rep,
              layer0_prior=args.layer0_prior,
+             ws_localized_min_gain=args.ws_localized_min_gain,
              em_footprint_diagnostic=args.em_footprint_diagnostic,
              quick=args.quick, quick_epochs=args.quick_epochs,
              stage=args.stage, calibration=args.calibration, em_njobs=args.em_njobs,

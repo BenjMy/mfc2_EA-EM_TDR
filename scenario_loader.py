@@ -309,6 +309,12 @@ class ScenarioConfig:
     em_options.DEFAULT_SAMPLER_REP (MCMC 500, DREAM 500, SCEUA 1000; ROPE keeps EMagPy's 100). The CLI
     ``--mcmc-rep`` wins."""
 
+    ws_localized_min_gain: float | None = None
+    """Percent. With a bandwidth sweep, keep the localized calibration only if the best candidate's leave-one-probe-out
+    RMSE is at least this much lower than the largest candidate's (step2_petro.bandwidth_sweep_decision); else the
+    maps use the global per-horizon fit. None (default) = always use the CV pick, as before. The CLI
+    ``--ws-localized-min-gain`` wins. 3 is a sensible starting value."""
+
     layer0_prior: str = "off"
     """``tdr``: before Step 2, constrain the EC of the top layer with the TDR (layer0_prior.py: K from layer 1
     through Waxman-Smits, EC0 = f(EC1) learned at the stations, layer 1 re-balanced). Two layers, CS forward model,
@@ -908,6 +914,9 @@ def _validate(name: str, raw: dict) -> None:
     if mr is not None and (not isinstance(mr, int) or isinstance(mr, bool) or mr < 100):
         raise ValueError(f"Scenario '{name}': mcmc_rep must be an integer >= 100 (fewer repetitions return no "
                          f"samples for DREAM), got {mr!r}.")
+    mg = raw.get("ws_localized_min_gain")
+    if mg is not None and (isinstance(mg, bool) or not isinstance(mg, (int, float)) or mg < 0):
+        raise ValueError(f"Scenario '{name}': ws_localized_min_gain must be a number >= 0 (percent), got {mg!r}.")
     if raw.get("layer0_prior", "off") not in ("off", "tdr"):
         raise ValueError(f"Scenario '{name}': layer0_prior must be 'off' or 'tdr', got {raw.get('layer0_prior')!r}.")
     if raw.get("k_selection") not in (None, "global", "localized-loo"):
@@ -1659,6 +1668,7 @@ def load_scenario(
         filter_percentile_qmax = raw.get("filter_percentile_qmax", 95.0),
         rolling_mean_window    = raw.get("rolling_mean_window", 5),
         mcmc_rep               = raw.get("mcmc_rep", None),
+        ws_localized_min_gain  = raw.get("ws_localized_min_gain", None),
         layer0_prior           = str(raw.get("layer0_prior", "off")),
         k_selection            = raw.get("k_selection", None),
         time_tolerance_days = float(raw.get("time_tolerance_days", 1.0)),
