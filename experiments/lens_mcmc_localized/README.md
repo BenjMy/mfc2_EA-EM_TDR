@@ -13,6 +13,7 @@ They were run in a scratch sandbox: paths such as `/tmp/mirror2`, `/tmp/mc`, `/t
 | `rescore.py`, `rescore2.py`, `rescore_fig.py` | re-score the solver comparison and the four mirror maps against `ec_true` / `theta_noisy` (needs the mirrors regenerated with the current generator; `fig9_rescoring_ec_true.png`) |
 | `t2_prior.py`, `t2_loo.py`, `t2_map.py`, `t2_theta.py`, `t2_fig.py` | T2: TDR prior on layer 0 at the stations, leave-one-station-out relation, whole-map effect, theta effect, `fig10_layer0_tdr_prior.png` |
 | `prior_cmp.py`, `prior_fig.py`, `run_prior_mirrors.sh` | the same four mirrors run through the pipeline with `--layer0-prior tdr` (Step 1 cache reused), global and localized, with and without: `fig11_layer0_prior_pipeline.png` |
+| `heldout.py` | held-out test of the localization rule on mirrors E, F, G (predictions recorded from the sweep before the maps) |
 | `run_mirrors.sh`, `exp2.py`, `exp2_fig.py` | ramp A (sigma_s), ramp B (sigma_s + sigma_w), broad lens C: calibrate with a bandwidth sweep + fixed c, map, paired bootstrap (`fig6`, `fig7`) |
 
 Generation of the mirrors:

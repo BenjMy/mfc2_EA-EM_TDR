@@ -1738,9 +1738,12 @@ def bandwidth_sweep_decision(bandwidths: Sequence[float], loo_rmses: Sequence[fl
 
     ``gain`` = how much lower the best candidate's pooled LOO-CV RMSE is than the LARGEST candidate's (a large
     enough kernel is the global fit), in %. Use the localized calibration only if ``gain >= min_gain_pct``.
-    Evidence (4 synthetic mirrors, with and without the layer-0 prior, 8 sweeps): the localized map beat the global
-    one only where the gain was 12-23 %; where it was 0-0.7 % localization changed theta RMSE by <= 0.0004 m3/m3
-    or made it worse. One synthetic study: use it as a screening rule, not a guarantee.
+    Evidence (synthetic lens / ramp mirrors): in 8 sweeps (4 mirrors, with and without the layer-0 prior; where the
+    3 % threshold was chosen) the localized map beat the global one only where the gain was 12-23 %, and where it was
+    0-0.7 % localization changed theta RMSE by <= 0.0004 m3/m3 or made it worse. On 3 HELD-OUT mirrors generated
+    afterwards the prediction from the sweep alone was right every time: gains 3.9 % and 6.0 % -> localized better by
+    0.0031 and 0.0065 m3/m3; gain 0 % -> localized changed RMSE by 0.0002 (< 1 %). Still one generator and one MCMC
+    run per mirror: a screening rule, not a guarantee.
 
     Returns ``dict(use_localized, bandwidth, gain, reason)``; with fewer than 3 finite candidates the CV pick is
     kept (``use_localized=True``) because there is nothing to judge.

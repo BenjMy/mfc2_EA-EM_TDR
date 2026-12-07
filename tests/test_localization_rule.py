@@ -25,6 +25,12 @@ SWEEPS = {
     # predicted "use localized" from the sweep alone (3.9 % gain); localized then beat global by -0.0031 m3/m3
     # [-0.0035, -0.0027] (theta RMSE 0.0418 -> 0.0387).
     "E_heldout": (C6, [0.04284, 0.04235, 0.04215, 0.04187, 0.04245, 0.04355], True),
+    # HELD-OUT F (wider ramp further west, sigma_s + sigma_w vary): predicted localized (6.0 %); localized beat global
+    # by -0.0065 [-0.0074, -0.0055] (0.0310 -> 0.0245).
+    "F_heldout": (C6, [0.02908, 0.02908, 0.02841, 0.02651, 0.02677, 0.02819], True),
+    # HELD-OUT G (same ramp, sigma_s only: sum +/-9 %): predicted global (LOO-CV still falling at c = 120); localized
+    # changed theta RMSE by -0.0002 (0.0223 -> 0.0222, < 1 %): negligible, so "global" cost nothing.
+    "G_heldout": (C6, [0.02782, 0.0274, 0.02664, 0.02433, 0.02354, 0.0232], False),
 }
 
 
