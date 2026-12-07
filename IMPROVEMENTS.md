@@ -70,7 +70,7 @@ because layer 0 then cannot absorb its EC error. Interpret the maps of the sum, 
 | T4 | **Lateral and time regularisation** (beta, gamma) with L-BFGS-B | ties neighbouring points / epochs; MCMC ignores it | extend the tool to a 2-D layout; compare layer-0 error vs beta, gamma | may smear real contrasts |
 | T5 | **Calibrate on what is identifiable**: layer 1 and the ECa-weighted EC, or down-weight layer 0 by its posterior std | stops the calibration absorbing layer-0 error (sum 1020 vs a true 600) | leave-one-probe-out RMSE with layer-0 weights from `mcmc_conductivity_pstd.npy` | loses layer-0 information |
 | T6 | **MCMC details**: posterior mean / median instead of emagpy's best sample; several seeds; sensitivity to `rep` | the best-sample map is pixel-noisy (fig4) | compare RMSE and coverage on the 80-point set | cost 5-10x per extra seed |
-| T7 | **Localization rule**: use the global calibration automatically when the sweep picks the largest bandwidth (`--ws-map-calibration auto`) | hint I3 turned into a decision | run on more mirrors (ramp widths, lens amplitudes, more stations) before trusting the rule | rule is based on 4 mirrors |
+| T7 | **IMPLEMENTED as an option, off by default: `--ws-localized-min-gain PCT`** (scenario field `ws_localized_min_gain`; `step2_petro.bandwidth_sweep_decision`): after a bandwidth sweep keep the localized calibration only if the best candidate's leave-one-probe-out RMSE is at least PCT % below the largest candidate's, else the maps use the global fit. In 8 sweeps of 4 mirrors (with and without the layer-0 prior) the gain was 0-0.7 % where localization did nothing and 12-23 % where it helped (mirror B); 3 % separates them, but **those 8 sweeps are where the threshold came from (in-sample)**. Held-out mirror E (generated afterwards): predicted 'use localized' from the sweep alone (3.9 %), and localized beat global by -0.0031 [-0.0035, -0.0027] m3/m3 (0.0418 -> 0.0387), a small benefit as a small gain suggests. The two other planned held-out mirrors (F: wider ramp further west, G: same ramp with only sigma_s varying) were generated but **not run**, so there is still no held-out negative case | the 8 sweeps plus E are regression data in `tests/test_localization_rule.py`; to finish: run F and G (`experiments/lens_mcmc_localized/`) | threshold sits between 0.7 and 3.9 % of observed gains: little margin; unchanged behaviour when the option is off |
 | T8 | **hyp3 with MCMC**: single member (K = 1) with the leave-one-probe-out sweep was never run through `run_all_hypotheses.py` (the environment interrupted it); run it on a normal machine | closes a gap in the tests | `python run_all_hypotheses.py --mirror <tag> --only 3 --stage calibrate` | unknown |
 | T9 | **FSeq**: raise `maxiter` of the Newton solver in EMagPy (upstream) or tighten the bounds | only worth it if it gives depth information; FSlin says it does not | patch in a fork, rerun `diagnose_identifiability.py --forward-models FSeq` | probably no gain |
 
@@ -79,3 +79,28 @@ because layer 0 then cannot absorb its EC error. Interpret the maps of the sum, 
 * More alpha / start-conductivity members, or MCMC replicates: alpha and the start model do not change the result.
 * More MCMC repetitions: 500 and 5000 give the same RMSE (5000 costs 9x more).
 * DREAM and SCEUA instead of MCMC (DREAM under-dispersed, SCEUA inaccurate); ROPE's spread is far too small.
+
+## 7. What to run on your own machine
+
+The sandbox had no real data, no credentials for your remote, and interrupted some long runs, so these were never done:
+
+1. **Apply the bundle and run the tests.**
+   `git fetch mfc2_EA-EM_TDR_mcmc-localized.bundle feat/mcmc-localized-experiments:feat/mcmc-localized-experiments`,
+   `git checkout feat/mcmc-localized-experiments`, `python -m pytest -q tests`. In the sandbox 7 tests fail on your original `5c9f2d2` too
+   (`test_default_beta_sweep_applied_when_nobody_chose`, `test_mirror_truth`, five in `test_study_swc_design`); `tests/test_scenarios_golden.py`
+   and `tests/test_sweeps.py` could not run there (missing golden file), so they are yours to run.
+2. **MCMC as the default solver on REAL data (never run).** `python run_all_hypotheses.py --data real --only 4 --stage calibrate --keep-going`
+   compares MCMC and L-BFGS-B on your data; check the n_free = 0 floor and the probe RMSE of both children before trusting the new default.
+   MCMC is serial (about 70 ms/point at 500 repetitions), so time one scenario first.
+3. **hyp3 with MCMC (K = 1 member, bandwidth sweep).** The sandbox interrupted it twice:
+   `python run_all_hypotheses.py --mirror <tag> --only 3 --stage calibrate --keep-going` after regenerating a mirror with the new generator.
+4. **Identifiability on your emagpy version.** `python diagnose_identifiability.py` (add `--forward-models CS FSlin FSeq`): FSeq failed to
+   converge in EMagPy 1.4.6 in the sandbox; yours may differ.
+5. **Layer-0 TDR prior on real data (only tested on synthetic mirrors).** Compare `--layer0-prior tdr` against off on the same scenario:
+   the log shows `[LAYER0 PRIOR] ... stations=..., ln EC0 = ... + ... ln EC1`; look at the leave-one-probe-out RMSE and at whether the fitted
+   slope is plausible. It is skipped with a warning unless 2 layers, one fixed boundary, CS and TDR in both layers.
+6. **Localization rule on real data.** Run the bandwidth sweep, read the `[BANDWIDTH SWEEP][HINT]` line, then try
+   `--ws-localized-min-gain 3`.
+7. **Finish T7's held-out check:** the mirrors F and G (`/tmp/exp4` scenarios are not in the repo; regenerate with
+   `generate_synthetic_real_mirror.py --depths0 0.225 --ws-truth ramp --ws-vary sigma_s sigma_w --ws-ramp-x 0.3 --ws-ramp-width 60 --tag rampF` and
+   the same without `--ws-vary` for G), calibrate with a sweep, predict from the gain, then map and compare localized with global.
