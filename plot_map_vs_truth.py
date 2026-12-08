@@ -1,0 +1,177 @@
+#!/usr/bin/env python
+"""
+plot_map_vs_truth.py -- the 2 x 3 "map vs truth" figure (fig4 of the lens study) from any finished pipeline run.
+
+    python plot_map_vs_truth.py RUN_DIR/output_model --truth mfc2_synthetic/<tag>/ground_truth
+    python plot_map_vs_truth.py RUN_DIR/output_model --truth GT --epoch 1 --layer 1 --out fig.png
+
+Panels (square markers on the reference grid, one colour scale shared by truth and map):
+  (a) TRUTH of the feature (sigma_s by default, or the identifiable sum sigma_w + sigma_s)   (b) TRUTH EC
+  (c) EC map of the run                                  (d) error  map - truth (RMSE in the title)
+  (e) MCMC posterior std (pstd)                          (f) |error| / pstd  (title: % of cells below 2)
+  + marks the maximum of the truth feature (the lens centre for the lens truth).
+
+Needs, in RUN_DIR/output_model: ec_optimal.npy, reference_grid.npz (saved by run_pipeline.py); optional
+mcmc_conductivity_pstd.npy (MCMC runs; without it panels e and f say so). The truth folder is the mirror's
+``ground_truth/`` made by generate_synthetic_real_mirror.py (em_epoch*_xy.npy, *_ec_true.npy, *_ws_sigma_s.npy,
+*_ws_sigma_w.npy). It only exists for synthetic mirrors: real data have no truth, so panels a, b, d and f cannot be
+drawn there (use ``--map-only`` for the EC map and the pstd).
+
+The epoch index is the position of the epoch in the pipeline (0 = first), layer 0 = top layer.
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import os
+import re
+import sys
+
+import numpy as np
+
+
+def _epoch_files(truth_dir: str, suffix: str) -> list[str]:
+    """``em_epoch<N>_*_<suffix>.npy`` sorted by N."""
+    files = glob.glob(os.path.join(truth_dir, f"em_epoch*_{suffix}.npy"))
+    return sorted(files, key=lambda f: int(re.search(r"em_epoch(\d+)_", os.path.basename(f)).group(1)))
+
+
+def load_truth_on_grid(truth_dir: str, x: np.ndarray, y: np.ndarray, epoch: int, layer: int) -> dict:
+    """Truth of one epoch / layer at the reference-grid cells (nearest truth point, ~0 m away for the mirrors)."""
+    xy_files = _epoch_files(truth_dir, "xy")
+    if not xy_files:
+        raise FileNotFoundError(f"no em_epoch*_xy.npy in '{truth_dir}' (is it a mirror's ground_truth/ folder?)")
+    if not 0 <= epoch < len(xy_files):
+        raise ValueError(f"epoch {epoch} out of range: the truth has {len(xy_files)} epochs (0..{len(xy_files) - 1})")
+    stem = xy_files[epoch][: -len("_xy.npy")]
+    xy = np.load(xy_files[epoch])
+    nn = np.array([np.hypot(xy[:, 0] - a, xy[:, 1] - b).argmin() for a, b in zip(x, y)])
+    dist = np.hypot(xy[nn, 0] - x, xy[nn, 1] - y)
+
+    def get(suffix, required=True):
+        p = f"{stem}_{suffix}.npy"
+        if not os.path.exists(p):
+            if required:
+                raise FileNotFoundError(f"missing '{os.path.basename(p)}' in '{truth_dir}' (regenerate the mirror with the "
+                                        "current generate_synthetic_real_mirror.py: it saves *_ec_true.npy)")
+            return None
+        return np.load(p)[nn, layer]
+
+    return dict(ec=get("ec_true"), sigma_s=get("ws_sigma_s", False), sigma_w=get("ws_sigma_w", False),
+                max_dist=float(dist.max()))
+
+
+def draw(output_model: str, truth_dir: str | None, epoch: int, layer: int, out: str,
+         feature: str = "sigma_s", marker_size: float = 75.0, map_only: bool = False) -> dict:
+    """Draw the figure, save it to ``out`` and return the numbers shown (rmse, share below 2 pstd, ...)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    ec = np.load(os.path.join(output_model, "ec_optimal.npy"))                # (time, point, layer)
+    ref = np.load(os.path.join(output_model, "reference_grid.npz"))
+    x, y = np.asarray(ref["x"], float), np.asarray(ref["y"], float)
+    if ec.ndim != 3 or not 0 <= epoch < ec.shape[0] or not 0 <= layer < ec.shape[2]:
+        raise ValueError(f"ec_optimal has shape {ec.shape}: epoch {epoch} / layer {layer} not available")
+    pstd_path = os.path.join(output_model, "mcmc_conductivity_pstd.npy")
+    pstd = np.load(pstd_path)[0][epoch, :, layer] if os.path.exists(pstd_path) else None
+    truth = None if map_only or truth_dir is None else load_truth_on_grid(truth_dir, x, y, epoch, layer)
+
+    v = ec[epoch, :, layer]
+    valid = np.isfinite(v)
+    xs, ys = x - np.nanmin(x), y - np.nanmin(y)
+    info: dict = {"cells": int(valid.sum())}
+
+    def sc(a, vals, title, cmap, vmin=None, vmax=None, label=""):
+        ok = np.isfinite(vals) & valid
+        m = a.scatter(xs[ok], ys[ok], c=vals[ok], s=marker_size, marker="s", cmap=cmap, vmin=vmin, vmax=vmax)
+        a.set_title(title, fontsize=9)
+        a.set_aspect("equal")
+        a.set_xlabel("x [m]")
+        a.set_ylabel("y [m]")
+        plt.colorbar(m, ax=a, shrink=0.8, label=label)
+
+    fig, ax = plt.subplots(2, 3, figsize=(13, 8))
+    note = lambda a, t: (a.text(0.5, 0.5, t, ha="center", va="center", transform=a.transAxes, fontsize=9), a.axis("off"))
+    lay = f"layer {layer}"
+    if truth is not None:
+        feat = truth["sigma_s"] if feature == "sigma_s" else (
+            None if truth["sigma_s"] is None or truth["sigma_w"] is None else truth["sigma_s"] + truth["sigma_w"])
+        flab = "sigma_s" if feature == "sigma_s" else "sigma_w + sigma_s"
+        if feat is not None:
+            sc(ax[0, 0], feat, f"(a) TRUTH: {flab}, {lay}", "YlOrBr", label="mS/m")
+        else:
+            note(ax[0, 0], "(a) no ws_sigma_* files in the truth folder")
+        lo, hi = np.nanmin(truth["ec"][valid]), np.nanmax(truth["ec"][valid])
+        sc(ax[0, 1], truth["ec"], f"(b) TRUTH: EC of {lay} (the EC that generated the data)", "viridis", lo, hi, "mS/m")
+        sc(ax[0, 2], v, f"(c) map: EC of {lay}", "viridis", lo, hi, "mS/m")
+        err = v - truth["ec"]
+        r = np.nanmax(np.abs(err))
+        info["rmse"] = float(np.sqrt(np.nanmean(err[valid] ** 2)))
+        info["bias"] = float(np.nanmean(err[valid]))
+        sc(ax[1, 0], err, f"(d) error map - truth (RMSE {info['rmse']:.1f}, bias {info['bias']:+.1f} mS/m)", "RdBu_r", -r, r, "mS/m")
+        if pstd is not None:
+            sc(ax[1, 1], pstd, "(e) MCMC posterior std (pstd)", "magma", label="mS/m")
+            z = np.abs(err) / pstd
+            info["share_below_2pstd"] = float(np.mean(z[valid & np.isfinite(z)] < 2))
+            sc(ax[1, 2], z, f"(f) |error| / pstd  ({info['share_below_2pstd'] * 100:.0f} % of cells below 2)", "coolwarm", 0, 4)
+        else:
+            note(ax[1, 1], "(e) no mcmc_conductivity_pstd.npy:\nrun with the MCMC solver")
+            note(ax[1, 2], "(f) needs the posterior std")
+        if feat is not None and np.isfinite(feat).any():
+            i = int(np.nanargmax(np.where(valid, feat, np.nan)))
+            for a in ax.ravel():
+                if a.axison:
+                    a.plot(xs[i], ys[i], "k+", ms=12, mew=1.5)
+        info["max_truth_distance_m"] = truth["max_dist"]
+    else:
+        note(ax[0, 0], "(a) no truth (real data or --map-only)")
+        note(ax[0, 1], "(b) no truth")
+        sc(ax[0, 2], v, f"(c) map: EC of {lay}", "viridis", label="mS/m")
+        note(ax[1, 0], "(d) no truth")
+        if pstd is not None:
+            sc(ax[1, 1], pstd, "(e) MCMC posterior std (pstd)", "magma", label="mS/m")
+        else:
+            note(ax[1, 1], "(e) no mcmc_conductivity_pstd.npy")
+        note(ax[1, 2], "(f) no truth")
+    fig.suptitle(f"{os.path.basename(os.path.dirname(os.path.abspath(output_model)))}  --  epoch {epoch}, {lay}; "
+                 f"cells shown: {info['cells']} of {len(x)}; + = maximum of the truth feature", fontsize=10)
+    fig.tight_layout(rect=[0, 0, 1, 0.96])
+    fig.savefig(out, dpi=140)
+    plt.close(fig)
+    info["out"] = out
+    return info
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("output_model", help="the run's output_model/ directory")
+    ap.add_argument("--truth", default=None, help="the mirror's ground_truth/ folder (synthetic only)")
+    ap.add_argument("--epoch", type=int, default=1, help="epoch index, 0 = first (default 1)")
+    ap.add_argument("--layer", type=int, default=1, help="layer index, 0 = top (default 1)")
+    ap.add_argument("--feature", choices=["sigma_s", "sum"], default="sigma_s",
+                    help="panel a: sigma_s (as in fig4) or the identifiable sum sigma_w + sigma_s")
+    ap.add_argument("--marker-size", type=float, default=75.0, help="scatter marker size (default 75; raise for a coarser grid)")
+    ap.add_argument("--map-only", action="store_true", help="draw only the EC map and the pstd (real data)")
+    ap.add_argument("--out", default=None, help="PNG path (default: <run dir>/map_vs_truth_t<epoch>_L<layer>.png)")
+    args = ap.parse_args(argv)
+    for n in ("ec_optimal.npy", "reference_grid.npz"):
+        if not os.path.exists(os.path.join(args.output_model, n)):
+            print(f"ERROR: '{n}' not found in '{args.output_model}' (reference_grid.npz is saved by the current "
+                  "run_pipeline.py: rerun the stage)", file=sys.stderr)
+            return 1
+    if args.truth is None and not args.map_only:
+        print("note: no --truth given, drawing the map only", file=sys.stderr)
+    out = args.out or os.path.join(os.path.dirname(os.path.abspath(args.output_model)),
+                                   f"map_vs_truth_t{args.epoch}_L{args.layer}.png")
+    try:
+        info = draw(args.output_model, args.truth, args.epoch, args.layer, out, args.feature, args.marker_size, args.map_only)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(f"wrote {out}  " + "  ".join(f"{k}={v:.3g}" if isinstance(v, float) else f"{k}={v}" for k, v in info.items() if k != "out"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
