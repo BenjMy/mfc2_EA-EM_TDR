@@ -77,3 +77,45 @@ def test_old_mirror_without_ec_true_gives_an_actionable_message(tmp_path, capsys
     assert "ec_true" in err and "regenerate" in err
     with pytest.raises(FileNotFoundError, match="em_epoch"):
         pm.load_truth_on_grid(str(tmp_path / "empty"), np.zeros(2), np.zeros(2), 0, 0)
+
+
+# ----------------------------------------------------------------------------- automatic call at the end of a run
+def test_auto_figures_one_per_layer_and_epoch_clipped(tmp_path):
+    om, gt, _ = _scene(tmp_path, n_epochs=2)
+    paths, msgs = pm.auto_figures(om, gt, str(tmp_path / "run"), epoch=5)          # clipped to the last epoch (1)
+    assert [os.path.basename(p) for p in paths] == ["map_vs_truth_t1_L0.png", "map_vs_truth_t1_L1.png"]
+    assert all(os.path.getsize(p) > 10_000 for p in paths)
+    assert any("layer 0: EC RMSE 2.00" in m for m in msgs)
+
+
+def test_auto_figures_never_raises(tmp_path):
+    om, gt, _ = _scene(tmp_path, with_ec_true=False)
+    paths, msgs = pm.auto_figures(om, gt, str(tmp_path / "run"))
+    assert paths == [] and any("ec_true" in m and "regenerate" in m for m in msgs)
+    assert pm.auto_figures(om, None, str(tmp_path))[0] == []
+    assert "not a synthetic mirror" in pm.auto_figures(om, None, str(tmp_path))[1][0]
+    assert "does not exist" in pm.auto_figures(om, str(tmp_path / "nope"), str(tmp_path))[1][0]
+    assert "cannot read" in pm.auto_figures(str(tmp_path / "nope"), gt, str(tmp_path))[1][0]
+
+
+def test_scenario_field_and_flag_plumbing(tmp_path):
+    import argparse
+    import json
+    import subprocess
+    import hyp_common as hc
+    import scenario_loader as sl
+    cfg = json.load(open("ensemble_scenarios.json"))
+    p = tmp_path / "s.json"
+    assert sl.load_scenario("2d", config_path="ensemble_scenarios.json").plot_map_vs_truth == "auto"
+    cfg["2d"]["plot_map_vs_truth"] = "off"
+    p.write_text(json.dumps(cfg))
+    assert sl.load_scenario("2d", config_path=str(p)).plot_map_vs_truth == "off"
+    cfg["2d"]["plot_map_vs_truth"] = "yes"
+    p.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="plot_map_vs_truth"):
+        sl.load_scenario("2d", config_path=str(p))
+    r = subprocess.run(["bash", "run_one_scenario.sh", "--plot-map-vs-truth", "bad"], capture_output=True, text=True)
+    assert r.returncode != 0 and "--plot-map-vs-truth must be" in (r.stdout + r.stderr)
+    ap = argparse.ArgumentParser()
+    hc.add_common_args(ap, default_out_dir="x")
+    assert hc.passthrough_args(hc.parse_args(ap, ["--plot-map-vs-truth", "off"])) == ["--plot-map-vs-truth", "off"]

@@ -126,6 +126,65 @@ def verdict(noise_free: dict, truths: np.ndarray, tol: float = 0.15) -> str:
     return "identifiable" if not bad else "NOT identifiable: " + ", ".join(bad)
 
 
+def plot_diagnosis(path: str, truths: np.ndarray, depth: float, start=(20.0, 20.0), forward_model: str = "CS") -> dict:
+    """The four panels of the lens study's fig 8 for random truths (no mirror, no run needed):
+    (a) ECa against frequency for CS and for the full-Maxwell model (CS: one datum per point),
+    (b) ECa sensitivity to +10 % of each layer, (c) noise-free recovery (inverted vs true EC per layer),
+    (d) misfit of the single ECa over the (layer 0, layer 1) plane for the first truth: the valley of equally good fits.
+    Returns the numbers behind the panels.
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(2, 2, figsize=(12, 9))
+    info: dict = {}
+    for i, p in enumerate(truths[:3]):
+        for fm, ls in ((forward_model, "-"), ("FSeq", ":")):
+            e = forward_eca(p[None, :], depth, fm)[0]
+            ax[0, 0].plot(COIL_FREQS, e / e[0], ls, marker="o", ms=4, color=f"C{i}",
+                          label=f"point {i + 1}, {fm}" if i < 2 else None)
+    ax[0, 0].set_xscale("log"); ax[0, 0].set_xlabel("frequency [Hz]"); ax[0, 0].set_ylabel("ECa / ECa at 425 Hz")
+    ax[0, 0].legend(fontsize=7, ncol=2)
+    info["spread_cs_pct"] = frequency_spread(forward_eca(truths, depth, forward_model))
+    ax[0, 0].set_title(f"(a) {forward_model}: the 6 frequencies are ONE datum (spread {info['spread_cs_pct']:.2f} %);\n"
+                       "the full-Maxwell model (dotted) depends on frequency", fontsize=9)
+    s = sensitivity(truths, depth, forward_model)
+    ax[0, 1].bar([0, 1], [s[:, 0].mean(), s[:, 1].mean()], color=["#e67e22", "#2c7fb8"])
+    ax[0, 1].set_xticks([0, 1]); ax[0, 1].set_xticklabels(["+10 % of layer 0", "+10 % of layer 1"])
+    ax[0, 1].set_ylabel("change of the (single) ECa [%]")
+    info["sens_ratio"] = float(s[:, 1].mean() / s[:, 0].mean())
+    ax[0, 1].set_title(f"(b) layer 1 is {info['sens_ratio']:.1f}x more constrained than layer 0", fontsize=9)
+    with tempfile.TemporaryDirectory() as tmp:
+        csv = os.path.join(tmp, "s.csv")
+        write_emagpy_csv(forward_eca(truths, depth, forward_model), csv)
+        m = invert_csv(csv, depth, forward_model, start)
+    if m is not None:
+        for L, c in ((0, "#e67e22"), (1, "#2c7fb8")):
+            ax[1, 0].scatter(truths[:, L], m[:, L], s=18, color=c, alpha=0.8, label=f"layer {L}")
+        lim = [0, float(truths.max()) * 1.05]
+        ax[1, 0].plot(lim, lim, "k--", lw=0.8); ax[1, 0].legend()
+        info["rmse"] = np.sqrt(((m - truths) ** 2).mean(axis=0)).tolist()
+    ax[1, 0].set_xlabel("true EC [mS/m]"); ax[1, 0].set_ylabel("inverted EC [mS/m]")
+    ax[1, 0].set_title("(c) NOISE-FREE data, same forward model: " + (
+        f"RMSE layer 0 {info['rmse'][0]:.1f}, layer 1 {info['rmse'][1]:.1f} mS/m" if m is not None else "inversion failed"), fontsize=9)
+    p = truths[0]
+    obs = forward_eca(p[None, :], depth, forward_model)[0, 0]
+    g0, g1 = np.meshgrid(np.linspace(1, max(120.0, 1.3 * p[0]), 70), np.linspace(1, max(120.0, 1.3 * p[1]), 70))
+    grid = np.c_[g0.ravel(), g1.ravel()]
+    mis = np.abs(forward_eca(grid, depth, forward_model)[:, 0] - obs) / obs * 100.0
+    cs = ax[1, 1].contourf(g0, g1, np.clip(mis.reshape(g0.shape), 0, 30), levels=[0, 1, 3, 5, 10, 20, 30], cmap="viridis_r")
+    plt.colorbar(cs, ax=ax[1, 1], label="ECa misfit [%] (3 % = the data noise)")
+    ax[1, 1].contour(g0, g1, mis.reshape(g0.shape), levels=[3], colors="w", linewidths=1.2)
+    ax[1, 1].plot(*p, "r*", ms=14, label="truth"); ax[1, 1].legend()
+    ax[1, 1].set_xlabel("layer 0 EC [mS/m]"); ax[1, 1].set_ylabel("layer 1 EC [mS/m]")
+    ax[1, 1].set_title("(d) one point: every pair on the valley fits the datum (white = 3 % misfit)", fontsize=9)
+    fig.suptitle("Why the top-layer EC is not identifiable: one datum per point for two unknowns", fontsize=10)
+    fig.tight_layout(rect=[0, 0, 1, 0.96]); fig.savefig(path, dpi=140); plt.close(fig)
+    info["out"] = path
+    return info
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--forward-models", nargs="+", default=["CS", "FSlin"], choices=["CS", "FSlin", "FSeq"])
@@ -135,6 +194,8 @@ def main(argv=None) -> int:
     ap.add_argument("--starts", nargs="+", type=float, default=[20.0, 100.0],
                     help="start conductivity used for both layers, one inversion per value")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--plot", default=None, metavar="PNG",
+                    help="also draw the 4-panel diagnosis figure (fig 8 of the lens study) to this PNG")
     args = ap.parse_args(argv)
 
     rng = np.random.default_rng(args.seed)
@@ -165,6 +226,10 @@ def main(argv=None) -> int:
                 print(f"  noise {noise * 100:3.0f} %, start {st:g}/{st:g}: RMSE per layer [{rm[0]:6.2f} {rm[1]:6.2f}]  "
                       f"bias [{b[0]:+6.2f} {b[1]:+6.2f}] mS/m")
         print(f"  => {verdict(first, truths) if first else 'not tested (no noise-free case)'}\n")
+    if args.plot:
+        info = plot_diagnosis(args.plot, truths, args.depth, tuple(starts[0]))
+        print(f"wrote {args.plot}  (frequency spread {info['spread_cs_pct']:.2f} %, layer-1/layer-0 sensitivity "
+              f"{info['sens_ratio']:.1f}x)")
     return 0
 
 

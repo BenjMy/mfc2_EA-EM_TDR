@@ -730,19 +730,53 @@ Things to settle with it: minimum number of TDR probes per zone (20 probes in to
 Report metric keys ("Optimal stack depth (K)", "Step 5 — K selection") and file names are unchanged so existing run logs
 and comparison scripts keep working.
 
-## Recipe: global vs localized `K_stack` selection on a lens truth
+## Synthetic lens and ramp mirrors: generate, run, look at the figures
+
+Needs the branch with `--ws-truth lens|ramp`, the MCMC default and the figure tools (see `IMPROVEMENTS.md`).
 
 ```bash
-# 1. synthetic mirror whose WS truth is a clay lens away from the SMC blob (tag: d0p225_wslens)
-python generate_synthetic_real_mirror.py --depths0 0.225 --ws-truth lens --tag auto
-#    (other truths: --ws-truth ramp; geometry: --ws-lens-center/-sigma/-angle/-layers/-amp, --ws-ramp-x/-width)
+# 1. generate a mirror with a known feature (default output: mfc2_synthetic/<tag>)
+python generate_synthetic_real_mirror.py --depths0 0.225 --ws-truth lens --tag auto                   # lens   -> d0p225_wslens
+python generate_synthetic_real_mirror.py --depths0 0.225 --ws-truth ramp --tag rampA                  # ramp, sigma_s only (sum +/-9 %)
+python generate_synthetic_real_mirror.py --depths0 0.225 --ws-truth ramp --ws-vary sigma_s sigma_w --tag rampB   # ramp, sigma_w + sigma_s vary
 
-# 2. hyp3 runs the localized-bandwidth sweep once per K_stack mode, sharing the Step 1 cache
-python hyp3_localized_bandwidth.py --mirror d0p225_wslens --keep-going --stage both --k-modes global localized-loo
-
-# 3. tabulate K_stack, RMSE and CV per run (and plot the RMSE-vs-K_stack curves)
-python compare_k_selection.py global=<run dir of real_bw_kglobal> localized-loo=<run dir of real_bw_kloo> \
-    --csv k_compare.csv --plot k_compare.png
+# 2. run it (MCMC is the default solver). Per scenario: bandwidth sweep, localized calibration, layer-0 TDR prior
+python hyp3_localized_bandwidth.py --mirror rampB --bandwidths 10 20 30 50 80 120 --stage both --keep-going \
+       --layer0-prior tdr --ws-localized-min-gain 3
+python run_all_hypotheses.py --mirror d0p225_wslens --only 4 --stage calibrate --keep-going       # MCMC vs L-BFGS-B
 ```
 
-The beta sweep of the EM inversion is `--beta 0 0.1 0.5 1` (same option on `run_all_hypotheses.py`).
+Options worth knowing: `--layer0-prior tdr` (constrain the top-layer EC with the TDR; two layers, CS, fixed depth, TDR in both
+layers), `--ws-localized-min-gain 3` (keep the localized calibration only if the leave-one-probe-out sweep gains >= 3 % over the
+largest candidate, else global maps), `--mcmc-rep N` (default 500), `--em-method lbfgsb` (the old solver). hyp3's default
+bandwidths stop at 20 m: pass `--bandwidths` that span your probe spacing. `run_all_hypotheses.py` does not forward `--bandwidths`.
+
+### Figures drawn automatically (synthetic mirrors only)
+
+At the end of every run of a mirror scenario (one that has `ground_truth_dir`), before the slow Step 6 plots and without ever
+stopping the run, `run_pipeline.py` writes into the run folder (log lines `[MAP VS TRUTH]`, `[CALIBRATION VS TRUTH]`):
+
+| File | What it shows | Module |
+|---|---|---|
+| `map_vs_truth_t1_L0.png`, `..._L1.png` | truth feature, truth EC (the EC that generated the data), map, error, MCMC posterior std, error / std | `plot_map_vs_truth.py` |
+| `calibration_vs_truth_t1_L0.png`, `..._L1.png` | truth and fitted sigma_w + sigma_s, truth theta, theta error of the global and the localized calibration, and where localizing helped | `plot_calibration_vs_truth.py` |
+| `layer0_prior_effect.png` (only with `--layer0-prior tdr`) | layer-0 EC error maps before / after the prior, bias, RMSE of both layers | `plot_map_vs_truth.py` |
+
+Epoch 1 (the second) is drawn, one figure per layer; `--plot-map-vs-truth off` (or the scenario field `plot_map_vs_truth`) switches it
+off. Mirrors made before `*_ec_true.npy` existed need to be regenerated: the log then says so. Real data have no truth, so nothing is drawn.
+
+### The same figures by hand, and the multi-run ones
+
+```bash
+OM=mfc2_outputs/.../0004_..._map/output_model ; GT=mfc2_synthetic/rampB/ground_truth
+python plot_map_vs_truth.py          $OM --truth $GT --epoch 1 --layer 1          # --feature sum, --map-only (real data), --out
+python plot_calibration_vs_truth.py  $OM --truth $GT --epoch 1 --layer 0
+# several runs of the SAME mirror against its truth: solvers, localized vs global, with / without the prior
+python compare_runs_vs_truth.py --truth $GT "no prior=RUN_A/output_model" "layer-0 prior=RUN_B/output_model" --out cmp.png
+# why the top layer is not identifiable (random truths, no run needed)
+python diagnose_identifiability.py --forward-models CS --plot identifiability.png
+```
+
+`compare_runs_vs_truth.py` also compares each run that used a localized calibration with its own global fit
+(`<label> [global fit]`), prints a table and draws EC RMSE per layer, theta RMSE per layer, the paired change with a 95 % cell
+bootstrap interval, and the share of EC errors inside +/- 2 posterior std.

@@ -111,6 +111,7 @@ K_SELECTION=""
 MCMC_REP=""
 LAYER0_PRIOR=""
 WS_LOCALIZED_MIN_GAIN=""
+PLOT_MAP_VS_TRUTH=""
 EM_FOOTPRINT_DIAGNOSTIC=false
 QUICK=false
 QUICK_EPOCHS=""
@@ -342,6 +343,10 @@ Inversion options (override the scenario JSON's param_grid / gamma):
                           for MCMC / DREAM / SCEUA / ROPE, an integer >= 100. Default:
                           MCMC 500, DREAM 500, SCEUA 1000; ROPE keeps EMagPy's 100.
                           Overrides 'mcmc_rep' in the scenario.
+      --plot-map-vs-truth {auto,off}
+                          'auto' (default): at the end of a synthetic-MIRROR run (scenario with
+                          ground_truth_dir) draw plot_map_vs_truth.py's figure (one per layer) into
+                          the run folder; 'off': don't. Never stops a run.
       --ws-localized-min-gain PCT
                           With a bandwidth sweep, keep the localized calibration only if the best
                           candidate's leave-one-probe-out RMSE is at least PCT % lower than the
@@ -707,6 +712,11 @@ while [[ $# -gt 0 ]]; do
             esac
             [[ "${WS_SPATIAL}" =~ ^(global|localized)$ ]] \
                 || die "--ws-spatial must be global or localized, got '${WS_SPATIAL}' (voronoi / idw are comparison-only, not selectable)"
+            shift 2 ;;
+        --plot-map-vs-truth)
+            PLOT_MAP_VS_TRUTH="${2:?'--plot-map-vs-truth requires auto or off'}"
+            [[ "${PLOT_MAP_VS_TRUTH}" == "auto" || "${PLOT_MAP_VS_TRUTH}" == "off" ]] \
+                || die "--plot-map-vs-truth must be 'auto' or 'off', got '${PLOT_MAP_VS_TRUTH}'"
             shift 2 ;;
         --ws-localized-min-gain)
             WS_LOCALIZED_MIN_GAIN="${2:?'--ws-localized-min-gain requires a percentage'}"
@@ -1104,6 +1114,9 @@ fi
 if [[ -n "${WS_SPATIAL}" ]]; then
     INVERSION_OVERRIDE_ARGS+=(--ws-spatial "${WS_SPATIAL}")
 fi
+if [[ -n "${PLOT_MAP_VS_TRUTH}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--plot-map-vs-truth "${PLOT_MAP_VS_TRUTH}")
+fi
 if [[ -n "${WS_LOCALIZED_MIN_GAIN}" ]]; then
     INVERSION_OVERRIDE_ARGS+=(--ws-localized-min-gain "${WS_LOCALIZED_MIN_GAIN}")
 fi
@@ -1229,6 +1242,7 @@ cat >> "${HEADER_TMP}" << MDEOF
 | k-selection | \`${K_SELECTION:-global (default)}\` |
 | mcmc-rep | \`${MCMC_REP:-scenario / sampler default}\` |
 | layer0-prior | \`${LAYER0_PRIOR:-scenario default (off)}\` |
+| plot-map-vs-truth | \`${PLOT_MAP_VS_TRUTH:-scenario default (auto)}\` |
 | ws-localized-min-gain | \`${WS_LOCALIZED_MIN_GAIN:-scenario default (off)}\` |
 | train-val-split | \`${TRAIN_VAL_SPLIT:-scenario default (or off)}\` |
 | em-footprint-diagnostic | \`${EM_FOOTPRINT_DIAGNOSTIC}\` |

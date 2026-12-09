@@ -309,6 +309,11 @@ class ScenarioConfig:
     em_options.DEFAULT_SAMPLER_REP (MCMC 500, DREAM 500, SCEUA 1000; ROPE keeps EMagPy's 100). The CLI
     ``--mcmc-rep`` wins."""
 
+    plot_map_vs_truth: str = "auto"
+    """``auto`` (default): at the end of a synthetic-MIRROR run (a scenario with ``ground_truth_dir``) draw
+    plot_map_vs_truth.py's figure (one per layer, epoch 1) into the run folder; ``off``: don't. The CLI
+    ``--plot-map-vs-truth`` wins. Never stops a run."""
+
     ws_localized_min_gain: float | None = None
     """Percent. With a bandwidth sweep, keep the localized calibration only if the best candidate's leave-one-probe-out
     RMSE is at least this much lower than the largest candidate's (step2_petro.bandwidth_sweep_decision); else the
@@ -914,6 +919,8 @@ def _validate(name: str, raw: dict) -> None:
     if mr is not None and (not isinstance(mr, int) or isinstance(mr, bool) or mr < 100):
         raise ValueError(f"Scenario '{name}': mcmc_rep must be an integer >= 100 (fewer repetitions return no "
                          f"samples for DREAM), got {mr!r}.")
+    if raw.get("plot_map_vs_truth", "auto") not in ("auto", "off"):
+        raise ValueError(f"Scenario '{name}': plot_map_vs_truth must be 'auto' or 'off', got {raw.get('plot_map_vs_truth')!r}.")
     mg = raw.get("ws_localized_min_gain")
     if mg is not None and (isinstance(mg, bool) or not isinstance(mg, (int, float)) or mg < 0):
         raise ValueError(f"Scenario '{name}': ws_localized_min_gain must be a number >= 0 (percent), got {mg!r}.")
@@ -1668,6 +1675,7 @@ def load_scenario(
         filter_percentile_qmax = raw.get("filter_percentile_qmax", 95.0),
         rolling_mean_window    = raw.get("rolling_mean_window", 5),
         mcmc_rep               = raw.get("mcmc_rep", None),
+        plot_map_vs_truth      = str(raw.get("plot_map_vs_truth", "auto")),
         ws_localized_min_gain  = raw.get("ws_localized_min_gain", None),
         layer0_prior           = str(raw.get("layer0_prior", "off")),
         k_selection            = raw.get("k_selection", None),

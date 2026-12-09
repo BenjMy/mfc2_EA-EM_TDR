@@ -143,6 +143,106 @@ def draw(output_model: str, truth_dir: str | None, epoch: int, layer: int, out: 
     return info
 
 
+def auto_figures(output_model: str, truth_dir: str | None, out_dir: str, epoch: int = 1) -> tuple[list[str], list[str]]:
+    """What ``run_pipeline.py`` calls at the end of a synthetic-mirror run: one figure per layer for ``epoch``
+    (clipped to the last epoch). Never raises: returns ``(paths_written, messages)``; ``messages`` explains why
+    nothing (or not everything) was drawn (no truth folder, old mirror without ec_true, missing run files ...).
+    """
+    msgs: list[str] = []
+    if not truth_dir:
+        return [], ["no ground_truth_dir in the scenario (not a synthetic mirror): nothing to compare with"]
+    if not os.path.isdir(truth_dir):
+        return [], [f"ground_truth_dir '{truth_dir}' does not exist"]
+    try:
+        ec = np.load(os.path.join(output_model, "ec_optimal.npy"))
+        if ec.ndim != 3:
+            return [], [f"ec_optimal.npy has shape {ec.shape}, expected (time, point, layer)"]
+        e = min(max(epoch, 0), ec.shape[0] - 1)
+        n_layers = ec.shape[2]
+    except (OSError, ValueError) as exc:
+        return [], [f"cannot read ec_optimal.npy in '{output_model}': {exc}"]
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+    except OSError as exc:
+        return [], [f"cannot create '{out_dir}': {exc}"]
+    paths: list[str] = []
+    for layer in range(n_layers):
+        out = os.path.join(out_dir, f"map_vs_truth_t{e}_L{layer}.png")
+        try:
+            info = draw(output_model, truth_dir, e, layer, out)
+            paths.append(out)
+            if layer == 0 and "rmse" in info:
+                msgs.append(f"layer 0: EC RMSE {info['rmse']:.2f} mS/m, bias {info['bias']:+.2f}")
+            elif "rmse" in info:
+                msgs.append(f"layer {layer}: EC RMSE {info['rmse']:.2f} mS/m, bias {info['bias']:+.2f}")
+        except Exception as exc:                                   # noqa: BLE001  (a figure must never stop a run)
+            msgs.append(f"layer {layer}: {type(exc).__name__}: {exc}")
+            break                                                   # same cause for every layer (missing files)
+    if os.path.exists(os.path.join(output_model, "ec_members_before_layer0_prior.npy")):
+        out = os.path.join(out_dir, "layer0_prior_effect.png")
+        try:
+            info = draw_prior_effect(output_model, truth_dir, e, out)
+            paths.append(out)
+            msgs.append(f"layer-0 prior: layer-0 EC RMSE {info['l0_before']:.2f} -> {info['l0_after']:.2f} mS/m, "
+                        f"bias {info['bias0_before']:+.2f} -> {info['bias0_after']:+.2f}; layer 1 {info['l1_before']:.2f} -> {info['l1_after']:.2f}")
+        except Exception as exc:                                   # noqa: BLE001
+            msgs.append(f"layer-0 prior figure: {type(exc).__name__}: {exc}")
+    return paths, msgs
+
+
+def draw_prior_effect(output_model: str, truth_dir: str, epoch: int, out: str, marker_size: float = 75.0) -> dict:
+    """Before / after the layer-0 TDR prior (needs ``ec_members_before_layer0_prior.npy``, saved by a run with
+    ``--layer0-prior tdr``): layer-0 EC error maps, a true-vs-map scatter and the RMSE of both layers over all cells and
+    epochs. 'Before' is the unweighted mean of the raw members, 'after' is the run's ec_optimal."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    raw = np.load(os.path.join(output_model, "ec_members_before_layer0_prior.npy"))          # (member, time, point, 2)
+    ec = np.load(os.path.join(output_model, "ec_optimal.npy"))
+    ref = np.load(os.path.join(output_model, "reference_grid.npz"))
+    x, y = np.asarray(ref["x"], float), np.asarray(ref["y"], float)
+    before = np.nanmean(raw, axis=0)
+    if before.shape != ec.shape:
+        raise ValueError(f"raw members {raw.shape} do not match ec_optimal {ec.shape}")
+    n_t = ec.shape[0]
+    tru = np.stack([load_truth_on_grid(truth_dir, x, y, t, 0)["ec"] for t in range(n_t)]), \
+        np.stack([load_truth_on_grid(truth_dir, x, y, t, 1)["ec"] for t in range(n_t)])
+    truth = np.stack(tru, axis=-1)                                                              # (time, point, 2)
+    ok = np.isfinite(before).all(-1) & np.isfinite(ec).all(-1) & np.isfinite(truth).all(-1)
+    rm = lambda a, L: float(np.sqrt(np.mean(((a - truth)[..., L])[ok] ** 2)))
+    info = {f"l{L}_{k}": rm(v, L) for L in (0, 1) for k, v in (("before", before), ("after", ec))}
+    info["bias0_before"] = float(np.mean((before - truth)[..., 0][ok]))
+    info["bias0_after"] = float(np.mean((ec - truth)[..., 0][ok]))
+    e = min(max(epoch, 0), n_t - 1)
+    xs, ys = x - np.nanmin(x), y - np.nanmin(y)
+    fig, ax = plt.subplots(2, 2, figsize=(11, 9))
+    vm = float(np.nanpercentile(np.abs((before - truth)[e, :, 0]), 98))
+    for a, v, ttl in ((ax[0, 0], before, "(a) layer-0 EC error BEFORE the prior (mean of the raw members)"),
+                      (ax[0, 1], ec, "(b) layer-0 EC error AFTER the prior (ec_optimal)")):
+        d = (v - truth)[e, :, 0]
+        g = np.isfinite(d)
+        m = a.scatter(xs[g], ys[g], c=d[g], s=marker_size, marker="s", cmap="RdBu_r", vmin=-vm, vmax=vm)
+        a.set_aspect("equal"); a.set_xlabel("x [m]"); a.set_ylabel("y [m]")
+        a.set_title(f"{ttl}\nepoch {e}: RMSE {np.sqrt(np.nanmean(d[g] ** 2)):.1f} mS/m", fontsize=9)
+        plt.colorbar(m, ax=a, shrink=0.8, label="mS/m")
+    a = ax[1, 0]
+    a.scatter(truth[..., 0][ok], before[..., 0][ok], s=5, alpha=0.35, color="#e67e22", label="before")
+    a.scatter(truth[..., 0][ok], ec[..., 0][ok], s=5, alpha=0.35, color="#27ae60", label="after")
+    lim = [0, float(np.nanmax(truth[..., 0][ok]))]
+    a.plot(lim, lim, "k--", lw=0.8); a.set_xlabel("true EC of layer 0 [mS/m]"); a.set_ylabel("map EC of layer 0 [mS/m]")
+    a.legend(markerscale=3); a.set_title(f"(c) layer 0, all epochs: bias {info['bias0_before']:+.1f} -> {info['bias0_after']:+.1f} mS/m", fontsize=9)
+    a = ax[1, 1]
+    for j, (k, c) in enumerate((("before", "#bbbbbb"), ("after", "#27ae60"))):
+        a.bar(np.arange(2) + (j - 0.5) * 0.35, [info[f"l0_{k}"], info[f"l1_{k}"]], 0.33, color=c, label=k)
+    a.set_xticks([0, 1]); a.set_xticklabels(["layer 0", "layer 1"]); a.set_ylabel("EC RMSE vs ec_true [mS/m]"); a.legend()
+    a.set_title("(d) RMSE over all cells and epochs", fontsize=9)
+    fig.suptitle("Effect of the layer-0 TDR prior (--layer0-prior tdr)", fontsize=10)
+    fig.tight_layout(rect=[0, 0, 1, 0.96]); fig.savefig(out, dpi=140); plt.close(fig)
+    info["out"] = out
+    return info
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("output_model", help="the run's output_model/ directory")

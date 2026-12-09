@@ -1581,6 +1581,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
          mcmc_rep: int | None = None,
          layer0_prior: str | None = None,
          ws_localized_min_gain: float | None = None,
+         plot_map_vs_truth: str | None = None,
          em_footprint_diagnostic: bool = False,
          quick: bool = False,
          quick_epochs: int | None = None,
@@ -1851,6 +1852,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     GAMMA = PARAM_GRID["gamma"][0]
 
     LAYER0_PRIOR = str(layer0_prior if layer0_prior is not None else getattr(cfg, "layer0_prior", "off"))
+    PLOT_MAP_VS_TRUTH = str(plot_map_vs_truth if plot_map_vs_truth is not None
+                            else getattr(cfg, "plot_map_vs_truth", "auto"))
     WS_LOCALIZED_MIN_GAIN = (ws_localized_min_gain if ws_localized_min_gain is not None
                              else getattr(cfg, "ws_localized_min_gain", None))
     if mcmc_rep is None:                          # CLI > scenario field > em_options.sampler_rep default
@@ -4558,6 +4561,10 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                     _models_arr, np.asarray(sample_positions, dtype=int), np.asarray(sample_times, dtype=int),
                     np.asarray(probe_layer_indices, dtype=int), np.asarray(theta_obs, dtype=float),
                     a=_a, m=_m, depth=float(DEPTHS0[0]))
+                try:                                             # raw members, for the before/after figure
+                    np.save(os.path.join(OUTPUT_MODEL_DIR, "ec_members_before_layer0_prior.npy"), _models_arr)
+                except OSError as _e:
+                    print(f"[LAYER0 PRIOR][WARN] could not save the raw members: {_e}")
                 _done = [i for i in _l0_info if "skipped" not in i]
                 print(f"[LAYER0 PRIOR] TDR prior applied to {len(_done)}/{len(_l0_info)} member(s) (a={_a:g}, m={_m:g}): "
                       + (f"stations={_done[0]['n_stations']}, station-epochs={_done[0]['n_pairs']}, mean K="
@@ -5111,6 +5118,22 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 theta_obs_val=theta_obs_val, probe_layer_val=probe_layer_val)
 
         # -----------------------------------------------------------------------
+        # MAP-VS-TRUTH FIGURE (synthetic mirror only): drawn BEFORE the long Step 6 plots and never allowed to stop a run
+        if PLOT_MAP_VS_TRUTH != "off":
+            _gt_mvt = getattr(cfg, "ground_truth_dir", None) if cfg is not None else None
+            if _gt_mvt:
+                try:
+                    import plot_map_vs_truth as _pmvt
+                    import plot_calibration_vs_truth as _pcvt
+                    for _tag, _mod in (("MAP VS TRUTH", _pmvt), ("CALIBRATION VS TRUTH", _pcvt)):
+                        _p, _m = _mod.auto_figures(OUTPUT_MODEL_DIR, _gt_mvt, OUTPUT_DIR)
+                        for _f in _p:
+                            print(f"[{_tag}] {_f}")
+                        for _s in _m:
+                            print(f"[{_tag}] {_s}")
+                except Exception as _exc:                            # noqa: BLE001
+                    print(f"[MAP VS TRUTH][WARN] figure skipped: {type(_exc).__name__}: {_exc}")
+
         # STEP 6 — WATER CONTENT VISUALISATIONS  (XZ always; XY in 2-D mode)
         # -----------------------------------------------------------------------
         if STAGE == "calibrate":
@@ -5663,6 +5686,11 @@ if __name__ == "__main__":
              "no sweep) otherwise.",
     )
     parser.add_argument(
+        "--plot-map-vs-truth", choices=["auto", "off"], default=None,
+        help="'auto' (default): at the end of a synthetic-MIRROR run (scenario with ground_truth_dir) draw the "
+             "map-vs-truth figure of plot_map_vs_truth.py, one per layer, into the run folder; 'off': don't. "
+             "Needs the mirror's *_ec_true.npy (regenerate older mirrors). Never stops a run.")
+    parser.add_argument(
         "--ws-localized-min-gain", type=float, default=None, metavar="PCT",
         help="With a bandwidth sweep: keep the localized calibration only if the best candidate's leave-one-probe-out "
              "RMSE is at least PCT %% lower than the largest candidate's, else use the global fit for the maps "
@@ -5932,6 +5960,7 @@ if __name__ == "__main__":
              mcmc_rep=args.mcmc_rep,
              layer0_prior=args.layer0_prior,
              ws_localized_min_gain=args.ws_localized_min_gain,
+             plot_map_vs_truth=args.plot_map_vs_truth,
              em_footprint_diagnostic=args.em_footprint_diagnostic,
              quick=args.quick, quick_epochs=args.quick_epochs,
              stage=args.stage, calibration=args.calibration, em_njobs=args.em_njobs,
