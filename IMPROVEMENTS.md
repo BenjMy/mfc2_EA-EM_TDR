@@ -93,7 +93,7 @@ The sandbox had no real data, no credentials for your remote, and interrupted so
 2. **MCMC as the default solver on REAL data (never run).** `python run_all_hypotheses.py --data real --only 4 --stage calibrate --keep-going`
    compares MCMC and L-BFGS-B on your data; check the n_free = 0 floor and the probe RMSE of both children before trusting the new default.
    MCMC is serial (about 70 ms/point at 500 repetitions), so time one scenario first.
-3. **hyp3 with MCMC on your real data.** It ran fine on the mirror in the sandbox (T8); on real data check that your `--bandwidths` span your probe spacing (the default stops at 20 m, and the sweep hint tells you when the largest candidate wins):
+3. **hyp3 with MCMC on your real data.** (On the ramp mirror the full documented command `python hyp3_localized_bandwidth.py --mirror rampB --bandwidths 10 20 30 50 80 120 --stage calibrate --keep-going --layer0-prior tdr --ws-localized-min-gain 3` ran in 65 s in the sandbox: both children SUCCESS, rule kept c = 50 m (23.1 % gain), automatic figures drawn in each child folder.) It ran fine on the mirror in the sandbox (T8); on real data check that your `--bandwidths` span your probe spacing (the default stops at 20 m, and the sweep hint tells you when the largest candidate wins):
    `python run_all_hypotheses.py --data real --only 3 --stage calibrate --keep-going`.
 4. **Identifiability on your emagpy version.** `python diagnose_identifiability.py` (add `--forward-models CS FSlin FSeq`): FSeq failed to
    converge in EMagPy 1.4.6 in the sandbox; yours may differ.

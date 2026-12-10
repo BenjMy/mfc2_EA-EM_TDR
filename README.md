@@ -762,6 +762,8 @@ stopping the run, `run_pipeline.py` writes into the run folder (log lines `[MAP 
 | `calibration_vs_truth_t1_L0.png`, `..._L1.png` | truth and fitted sigma_w + sigma_s, truth theta, theta error of the global and the localized calibration, and where localizing helped | `plot_calibration_vs_truth.py` |
 | `layer0_prior_effect.png` (only with `--layer0-prior tdr`) | layer-0 EC error maps before / after the prior, bias, RMSE of both layers | `plot_map_vs_truth.py` |
 
+**Read the calibrate-stage figures with care:** that stage only has the cells around the TDR probes (about 20-30), which are the very points the calibration was fitted on, so its theta errors are in-sample and look better than they are. For the real comparison use `--stage map` or `both` (all cells, most of them without a probe).
+
 Epoch 1 (the second) is drawn, one figure per layer; `--plot-map-vs-truth off` (or the scenario field `plot_map_vs_truth`) switches it
 off. Mirrors made before `*_ec_true.npy` existed need to be regenerated: the log then says so. Real data have no truth, so nothing is drawn.
 
