@@ -54,6 +54,17 @@ their own folder, so real and synthetic results never overwrite each other.
 Note: the mirror only has TDR at 15 and 30 cm, so use `--designs L2` (L3 / L4 have
 horizons without a sensor).
 
+### Comparing runs
+
+```bash
+python run_all_hypotheses.py --data synthetic --em-method lbfgsb --compare-all -- --em-njobs 8
+python hyp3_localized_bandwidth.py --mirror TAG --compare-only                      # nothing is run
+python hyp3_localized_bandwidth.py --mirror TAG --compare-only --compare-ref 0001_  # changes vs run 0001
+python compare_all.py mfc2_outputs/hypotheses_synthetic/TAG --ref 0001_             # on its own
+```
+Every finished run of the study folder is compared (earlier ones too), per `--stage`: probe RMSE, held-out
+RMSE, and on a mirror the theta RMSE against the truth. Output: `compare_all.csv` and `compare_all.png`.
+
 ## 3. Calibrate, then map (final runs)
 
 ```bash

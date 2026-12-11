@@ -84,6 +84,11 @@ WHICH SCRIPT FOR WHICH QUESTION
   hyp5_layer_depths.py         interface depths fixed at depths0 or free?   (--depth-modes)
   run_all_hypotheses.py        hypotheses 1-3 in turn (4 and 5 with --only), with the shared options
 
+COMPARING RUNS
+  --compare-all                 run, then compare all finished runs of the study folder
+  --compare-only                compare only, run nothing
+  --compare-ref 0001_           changes relative to that run (default: best run of each stage)
+
 Arguments after a bare '--' are passed on to run_one_scenario.sh.
 Outputs: mfc2_outputs/hypotheses[_synthetic]/<hypothesis>/ (config, <tag>_summary.csv, one run folder per stage).
 """
@@ -280,6 +285,7 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_out_dir: str,
                         "localized bandwidth, else falls back to global)")
 
     g = ap.add_argument_group("output and control")
+    add_compare_args(g)
     g.add_argument("--out-dir", default=default_out_dir, help="output folder (default: %(default)s)")
     g.add_argument("--dry-run", action="store_true",
                    help="write the config and print the plan and commands, run nothing")
@@ -406,11 +412,47 @@ def describe_data(name: str, cfg_path: str) -> list[str]:
 
 
 def split_extra(argv: list[str]) -> tuple[list[str], list[str]]:
-    """Arguments after a bare ``--`` are forwarded to run_one_scenario.sh."""
-    if "--" in argv:
-        i = argv.index("--")
-        return argv[:i], argv[i + 1:]
-    return argv, []
+    """Arguments after a bare ``--`` are forwarded to run_one_scenario.sh.
+
+    Exception: the ``--compare-*`` options belong to the study scripts, so they are taken back
+    from behind ``--`` (``... -- --em-njobs 8 --compare-all`` works).
+    """
+    if "--" not in argv:
+        return argv, []
+    i = argv.index("--")
+    own, extra = argv[:i], []
+    taking_refs = False
+    for a in argv[i + 1:]:
+        if a in ("--compare-all", "--compare-only", "--compare-ref"):
+            own.append(a)
+            taking_refs = a == "--compare-ref"
+        elif taking_refs and not a.startswith("-"):
+            own.append(a)
+        else:
+            taking_refs = False
+            extra.append(a)
+    return own, extra
+
+
+def add_compare_args(g) -> None:
+    g.add_argument("--compare-all", action="store_true",
+                   help="after the runs, compare ALL finished runs of this study folder (earlier ones included): "
+                        "table + compare_all.csv/.png")
+    g.add_argument("--compare-only", action="store_true",
+                   help="run NOTHING, only compare the finished runs")
+    g.add_argument("--compare-ref", nargs="+", default=None, metavar="REF",
+                   help="reference of the changes: run folder name (or part, e.g. 0001_), run id or scenario name; "
+                        "may be outside the study folder. Implies --compare-all. Default: the best run per stage")
+
+
+def wants_compare(args: argparse.Namespace) -> bool:
+    return bool(getattr(args, "compare_all", False) or getattr(args, "compare_only", False)
+                or getattr(args, "compare_ref", None))
+
+
+def compare_runs(roots: list[str], out_dir: str, args: argparse.Namespace) -> int:
+    import compare_all
+    return compare_all.report(roots, out_dir, args.compare_ref, log_path=RUN_LOG)
 
 
 # --------------------------------------------------------------------------
@@ -425,6 +467,8 @@ def execute(*, tag: str, cfg: dict, names: list[str], args: argparse.Namespace,
     ``row_info[name]`` adds hypothesis-specific columns (e.g. design, k_free) to the
     summary row of that scenario. Returns a shell-style exit code (0 = all ran).
     """
+    if getattr(args, "compare_only", False):
+        return compare_runs([args.out_dir], args.out_dir, args)
     os.makedirs(args.out_dir, exist_ok=True)
     pt = passthrough_args(args)
     if pt:
@@ -500,4 +544,6 @@ def execute(*, tag: str, cfg: dict, names: list[str], args: argparse.Namespace,
     for r in rows:
         print(f"  {r['scenario']:34s} {str(r.get('stage', '')):10s} {str(r.get('status', '')):10s} "
               f"final_rmse={r.get('final_rmse', '')}")
+    if wants_compare(args):               # a failed comparison never changes the exit code of the runs
+        compare_runs([args.out_dir], args.out_dir, args)
     return 1 if failed else 0

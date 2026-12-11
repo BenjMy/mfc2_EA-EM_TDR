@@ -96,6 +96,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {n}  {name:28s} {importlib.import_module(name).QUESTION}")
         return 0
 
+    def compare() -> int:
+        # --compare-only without --only: every hypothesis folder that has runs, 4 and 5 included
+        nums = chosen if (args.only or args.skip or not args.compare_only) else list(HYPOTHESES)
+        roots = [os.path.join(args.out_root, os.path.basename(importlib.import_module(HYPOTHESES[n]).OUT_DIR))
+                 for n in nums]
+        return hc.compare_runs(roots, args.out_root, args)
+
+    if args.compare_only:
+        return compare()
+
     status: dict[str, str] = {}
     for n in chosen:
         name = HYPOTHESES[n]
@@ -118,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     for n in chosen:
         print(f"  {n}  {HYPOTHESES[n]:28s} {status.get(n, 'not run')}")
     print(f"  results: {args.out_root}/<hypothesis>/hyp<N>_summary.csv")
+    if hc.wants_compare(args) and not args.dry_run:      # one table over all selected hypotheses
+        compare()
     return 0 if all(v == "ok" for v in status.values()) and len(status) == len(chosen) else 1
 
 
