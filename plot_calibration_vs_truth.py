@@ -50,7 +50,8 @@ def _truth_on_grid(truth_dir: str, x, y, epoch: int, layer: int) -> dict:
     return dict(theta=th, total=None if ss is None or sw is None else ss + sw)
 
 
-def draw(output_model: str, truth_dir: str, epoch: int, layer: int, out: str, marker_size: float = 75.0) -> dict:
+def draw(output_model: str, truth_dir: str, epoch: int, layer: int, out: str, marker_size: float = 75.0,
+         stations_csv: str | None = None) -> dict:
     """Draw the figure, save it to ``out``, return the numbers shown."""
     import matplotlib
     matplotlib.use("Agg")
@@ -140,8 +141,10 @@ def draw(output_model: str, truth_dir: str, epoch: int, layer: int, out: str, ma
     else:
         note(ax[1, 1], "(e) this run has no localized calibration\n(set ws_localized_bandwidth or a sweep)")
         note(ax[1, 2], "(f) needs both calibrations")
+    n_st = pmv.mark_stations(ax, pmv.load_stations(truth_dir, output_model, stations_csv), x, y)
+    info["stations"] = n_st
     fig.suptitle(f"{os.path.basename(os.path.dirname(os.path.abspath(output_model)))}  --  epoch {epoch}, {lay}; "
-                 f"cells shown: {info['cells']} of {len(x)}", fontsize=10)
+                 f"cells shown: {info['cells']} of {len(x)}" + (f"; triangles = {n_st} TDR stations" if n_st else ""), fontsize=10)
     fig.tight_layout(rect=[0, 0, 1, 0.96])
     fig.savefig(out, dpi=140)
     plt.close(fig)
@@ -192,11 +195,12 @@ def main(argv=None) -> int:
     ap.add_argument("--layer", type=int, default=1, help="layer index, 0 = top (default 1)")
     ap.add_argument("--marker-size", type=float, default=75.0)
     ap.add_argument("--out", default=None, help="PNG path (default: <run dir>/calibration_vs_truth_t<e>_L<l>.png)")
+    ap.add_argument("--stations", default=None, help="Pos;x;y CSV of the TDR stations (default: standin_coordinates.csv next to --truth)")
     args = ap.parse_args(argv)
     out = args.out or os.path.join(os.path.dirname(os.path.abspath(args.output_model)),
                                    f"calibration_vs_truth_t{args.epoch}_L{args.layer}.png")
     try:
-        info = draw(args.output_model, args.truth, args.epoch, args.layer, out, args.marker_size)
+        info = draw(args.output_model, args.truth, args.epoch, args.layer, out, args.marker_size, args.stations)
     except (FileNotFoundError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

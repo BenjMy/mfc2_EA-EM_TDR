@@ -64,6 +64,9 @@
     "spatial_match_tolerance_m": 3.0,
     "tdr_noise_std": 0.015,
     "eca_noise_level": 0.03,
+    "filter_percentile_qmin": null,
+    "filter_percentile_qmax": null,
+    "rolling_mean_window": null,
     "cache_tag": "mfc2_real_synthetic_mirror"
   }
 }

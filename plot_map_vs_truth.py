@@ -61,8 +61,46 @@ def load_truth_on_grid(truth_dir: str, x: np.ndarray, y: np.ndarray, epoch: int,
                 max_dist=float(dist.max()))
 
 
+def load_stations(truth_dir: str | None, output_model: str | None = None, stations_csv: str | None = None):
+    """Absolute (x, y) of the TDR stations as an (n, 2) array, or None when they cannot be found.
+
+    Looked up in this order: ``stations_csv`` (a ``Pos;x;y`` file such as the mirror's standin_coordinates.csv), then
+    ``standin_coordinates.csv`` next to the mirror's ``ground_truth/`` folder. Never raises."""
+    import pandas as pd
+    cands = [stations_csv] if stations_csv else []
+    if truth_dir:
+        cands.append(os.path.join(os.path.dirname(os.path.abspath(truth_dir)), "standin_coordinates.csv"))
+    for c in cands:
+        if c and os.path.isfile(c):
+            try:
+                d = pd.read_csv(c, sep=None, engine="python")
+                d.columns = [str(k).strip().lower() for k in d.columns]
+                xy = d[["x", "y"]].to_numpy(float)
+                return xy[np.isfinite(xy).all(axis=1)]
+            except Exception:                                       # noqa: BLE001
+                continue
+    return None
+
+
+def mark_stations(ax, stations, x, y) -> int:
+    """Draw the TDR stations (white triangles) on every visible map axis without changing its limits.
+    ``x``, ``y`` are the reference grid (the figures are drawn relative to its minimum). Returns the number drawn."""
+    if stations is None or len(stations) == 0:
+        return 0
+    sx, sy = stations[:, 0] - np.nanmin(x), stations[:, 1] - np.nanmin(y)
+    for a in np.ravel(ax):
+        if not a.axison:
+            continue
+        xl, yl = a.get_xlim(), a.get_ylim()
+        a.plot(sx, sy, linestyle="none", marker="^", ms=7, mfc="white", mec="black", mew=1.1, zorder=6)
+        a.set_xlim(xl)
+        a.set_ylim(yl)
+    return int(len(sx))
+
+
 def draw(output_model: str, truth_dir: str | None, epoch: int, layer: int, out: str,
-         feature: str = "sigma_s", marker_size: float = 75.0, map_only: bool = False) -> dict:
+         feature: str = "sigma_s", marker_size: float = 75.0, map_only: bool = False,
+         stations_csv: str | None = None) -> dict:
     """Draw the figure, save it to ``out`` and return the numbers shown (rmse, share below 2 pstd, ...)."""
     import matplotlib
     matplotlib.use("Agg")
@@ -134,8 +172,11 @@ def draw(output_model: str, truth_dir: str | None, epoch: int, layer: int, out: 
         else:
             note(ax[1, 1], "(e) no mcmc_conductivity_pstd.npy")
         note(ax[1, 2], "(f) no truth")
+    n_st = mark_stations(ax, load_stations(truth_dir, output_model, stations_csv), x, y)
+    info["stations"] = n_st
     fig.suptitle(f"{os.path.basename(os.path.dirname(os.path.abspath(output_model)))}  --  epoch {epoch}, {lay}; "
-                 f"cells shown: {info['cells']} of {len(x)}; + = maximum of the truth feature", fontsize=10)
+                 f"cells shown: {info['cells']} of {len(x)}; + = maximum of the truth feature"
+                 + (f"; triangles = {n_st} TDR stations" if n_st else ""), fontsize=10)
     fig.tight_layout(rect=[0, 0, 1, 0.96])
     fig.savefig(out, dpi=140)
     plt.close(fig)
@@ -254,6 +295,7 @@ def main(argv=None) -> int:
     ap.add_argument("--marker-size", type=float, default=75.0, help="scatter marker size (default 75; raise for a coarser grid)")
     ap.add_argument("--map-only", action="store_true", help="draw only the EC map and the pstd (real data)")
     ap.add_argument("--out", default=None, help="PNG path (default: <run dir>/map_vs_truth_t<epoch>_L<layer>.png)")
+    ap.add_argument("--stations", default=None, help="Pos;x;y CSV of the TDR stations (default: standin_coordinates.csv next to --truth)")
     args = ap.parse_args(argv)
     for n in ("ec_optimal.npy", "reference_grid.npz"):
         if not os.path.exists(os.path.join(args.output_model, n)):
@@ -265,7 +307,8 @@ def main(argv=None) -> int:
     out = args.out or os.path.join(os.path.dirname(os.path.abspath(args.output_model)),
                                    f"map_vs_truth_t{args.epoch}_L{args.layer}.png")
     try:
-        info = draw(args.output_model, args.truth, args.epoch, args.layer, out, args.feature, args.marker_size, args.map_only)
+        info = draw(args.output_model, args.truth, args.epoch, args.layer, out, args.feature, args.marker_size, args.map_only,
+                    stations_csv=args.stations)
     except (FileNotFoundError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

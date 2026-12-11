@@ -823,6 +823,13 @@ def write_scenario_json(outdir: str, em_dir: str, tdr_dir: str, coord_file: str,
             "spatial_match_tolerance_m": 3.0,
             "tdr_noise_std": 0.015,
             "eca_noise_level": 0.03,
+            # Raw-ECa cleaning is meant for field spikes. The synthetic grid has none, and the default
+            # 5-95 % percentile cut drops ~11-16 % of the points per epoch (~29 % of the grid once an
+            # epoch-common point is required), leaving holes in every map. Off here; set numbers to
+            # re-enable (filter_percentile_qmin/qmax in 0-100, rolling_mean_window >= 1).
+            "filter_percentile_qmin": None,
+            "filter_percentile_qmax": None,
+            "rolling_mean_window": None,
             "cache_tag": name,
         }
     }

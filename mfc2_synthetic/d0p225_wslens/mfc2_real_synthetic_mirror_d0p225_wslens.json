@@ -1,0 +1,62 @@
+{
+  "mfc2_real_synthetic_mirror_d0p225_wslens": {
+    "description": "Synthetic twin of the real MFC2 deployment: a subset of the real EM survey dates (default Aug-20, Feb-21, Aug-21, Dec-21), a regular EM grid identical in every epoch and TDR stations at 15/30 cm, with known ground truth for scoring. Waxman-Smits truth: lens (sigma_s); SMC anomaly amp 0.12.",
+    "output_dir": "mfc2_outputs/mfc2_real_synthetic_mirror_d0p225_wslens",
+    "data_source": "real",
+    "em_data_dir": "mfc2_synthetic/d0p225_wslens/EMI_MFC2_synthetic",
+    "em_unit": "ppm",
+    "tdr_data_dir": "mfc2_synthetic/d0p225_wslens/daily_MFC_synthetic",
+    "coord_file": "/home/z0272571a@campus.csic.es/Nextcloud/BenCSIC/Training_Supervision/Supervision/Matteo_Censini_2026_data/mfc2_EA-EM_TDR/mfc2_synthetic/d0p225_wslens/standin_coordinates.csv",
+    "ground_truth_dir": "mfc2_synthetic/d0p225_wslens/ground_truth",
+    "time_tolerance_days": 3.0,
+    "realization_index": 0,
+    "depths0": [
+      0.225
+    ],
+    "ws_fixed_params": {
+      "a": true,
+      "m": true,
+      "sigma_w": false,
+      "sigma_s": false
+    },
+    "lab_p0": [
+      0.5,
+      3.0,
+      500.0,
+      100.0
+    ],
+    "fixed_depths": true,
+    "param_grid": {
+      "method": [
+        "MCMC"
+      ],
+      "forwardModel": [
+        "CS"
+      ]
+    },
+    "alpha_range_log": [
+      0.001,
+      5.0,
+      9
+    ],
+    "cond_ranges": [
+      [
+        0.01,
+        300.0
+      ],
+      [
+        0.01,
+        300.0
+      ]
+    ],
+    "gamma": 0.0,
+    "window_m": 3.0,
+    "spatial_match_tolerance_m": 3.0,
+    "tdr_noise_std": 0.015,
+    "eca_noise_level": 0.03,
+    "filter_percentile_qmin": null,
+    "filter_percentile_qmax": null,
+    "rolling_mean_window": null,
+    "cache_tag": "mfc2_real_synthetic_mirror_d0p225_wslens"
+  }
+}
