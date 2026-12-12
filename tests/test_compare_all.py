@@ -45,3 +45,9 @@ def test_compare_flags_are_taken_back_from_behind_the_double_dash():
                                  "--compare-ref", "0001_", "0002_", "--quick"])
     assert own == ["--data", "synthetic", "--compare-all", "--compare-ref", "0001_", "0002_"]
     assert extra == ["--em-njobs", "8", "--quick"]
+
+
+def test_figures_are_split_by_stage():
+    rows = [_row("a", 1.0), _row("b", 2.0, stage="map"), _row("c", 3.0, stage="none")]
+    assert {k: [r["run"] for r in v] for k, v in ca.by_stage(rows).items()} == {
+        "calibrate": ["a"], "map": ["b"], "full": ["c"]}

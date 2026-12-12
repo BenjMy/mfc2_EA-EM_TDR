@@ -161,7 +161,8 @@ def run_step6c_swc_stage_plots(reporter, *, models_clean, averaged_models, selec
     reporter.step("Step 6c", "SWC plots for all pipeline stages")
     reporter.log(" [PIPELINE] STEP 6c: SWC STAGE PLOTS (A/B/C)")
 
-    pwc.plot_swc_ensemble_stages(
+    if utm_x is None:                  # 2-D runs: the maps are maps/*.png (unified_maps.py), no stage XY/XZ maps
+      pwc.plot_swc_ensemble_stages(
         models_clean     = models_clean,
         averaged_models  = averaged_models,
         selected_output  = selected_output,
@@ -272,6 +273,25 @@ def run_step6_water_content(reporter, *, mode, data_source, selected_output, x_t
     reporter.log(f"            XZ cross-section : always")
     reporter.log(f"            XY plan view      : {'YES (2-D mode)' if mode == '2d' else 'NO (1-D mode)'}")
     reporter.log("=" * 80)
+
+    if mode == "2d":
+        # 2-D runs: the theta / EC / Waxman-Smits maps are drawn by unified_maps.py (maps/*.png, one style for
+        # every figure); the old XZ / XY water_content_* figures are no longer written. The error metrics that
+        # compare_scenarios.py reads are still logged (pooled over epochs, points and layers).
+        reporter.log("[STEP 6] 2-D mode: water-content maps are maps/map_*_t<epoch>_L<layer>.png (unified_maps.py)")
+        if theta_true_realization is not None:
+            try:
+                import unified_maps as _um
+                met = _um.theta_metrics(np.asarray(pwc._extract_theta_calc(selected_output), float) / 100.0,
+                                        theta_true_realization)
+                for ax in ("XZ", "XY"):
+                    reporter.metric(f"Water Content MAE vs Truth ({ax})", f"{met['mae']:.3f} %VWC")
+                    reporter.metric(f"Water Content RMSE vs Truth ({ax})", f"{met['rmse']:.3f} %VWC")
+                reporter.log(f"[STEP 6] theta vs truth, all epochs/points/layers: MAE {met['mae']:.3f}, "
+                             f"RMSE {met['rmse']:.3f} %VWC (both the XZ and the XY metric hold this pooled value)")
+            except Exception as e:
+                reporter.log(f"[STEP 6][WARN] theta metrics vs truth failed: {e}")
+        return
 
     # Colour limits of the theta maps. "percentile" pools the inverted and the truth
     # field (synthetic runs) so both figures share one scale; "zero_p98" keeps the
@@ -504,6 +524,9 @@ def run_step6g_layer_grids(reporter, *, selected_output, theta_true, depths0, x_
     """
     reporter.step("Step 6g", "Layer-by-layer SWC / error maps")
     try:
+        if utm_x is not None:          # 2-D runs: replaced by unified_maps.py (maps/map_*_t<epoch>_L<layer>.png)
+            reporter.log("[STEP 6g] 2-D mode: layer maps are maps/*.png (unified_maps.py); nothing drawn here")
+            return []
         calc = pwc._extract_theta_calc(selected_output)
         std = None
         std_path = os.path.join(output_model_dir, "theta_std_total.npy")

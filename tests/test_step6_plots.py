@@ -122,7 +122,7 @@ def test_step6c_runs_stage_plots_then_one_to_one_and_closes_step(monkeypatch, tm
         rep, models_clean="M", averaged_models=["a1", "a2", "a3"],
         selected_output=SimpleNamespace(K=2), fits_step4=fits, x_transect="X",
         depths0="D", output_dir=str(tmp_path), cfg=SimpleNamespace(name="sc"),
-        timelapse=True, utm_x="ux", utm_y="uy", probe_x_coords="px", probe_y_coords="py",
+        timelapse=True, utm_x=None, utm_y=None, probe_x_coords="px", probe_y_coords="py",
         probe_depths="pd", theta_obs="obs", sample_positions="sp", sample_times="st",
         probe_layer_indices="pli")
     assert order == ["stages", "1to1"]
@@ -131,6 +131,18 @@ def test_step6c_runs_stage_plots_then_one_to_one_and_closes_step(monkeypatch, tm
     assert seen["1to1"]["theta_obs"] == "obs" and seen["1to1"]["probe_layer_indices"] == "pli"
     assert seen["stages"]["probe_x_coords"] == "px"
     assert rep.started == ["Step 6c"] and rep.ended == ["Step 6c"]
+
+
+def test_step6c_2d_skips_the_stage_maps_but_keeps_the_one_to_one(monkeypatch, tmp_path):
+    order = []
+    monkeypatch.setattr(step6_plots.pwc, "plot_swc_ensemble_stages", lambda **kw: order.append("stages"))
+    monkeypatch.setattr(step6_plots.pwc, "plot_one_to_one_stages", lambda **kw: order.append("1to1"))
+    step6_plots.run_step6c_swc_stage_plots(
+        FakeReporter(), models_clean="M", averaged_models=["a"], selected_output=SimpleNamespace(K=1),
+        fits_step4=["f"], x_transect="X", depths0="D", output_dir=str(tmp_path), cfg=None, timelapse=True,
+        utm_x="ux", utm_y="uy", probe_x_coords="px", probe_y_coords="py", probe_depths="pd", theta_obs="o",
+        sample_positions="sp", sample_times="st", probe_layer_indices="pli")
+    assert order == ["1to1"]
 
 
 def test_step6b_calls_per_realisation_then_optimal(monkeypatch, tmp_path):

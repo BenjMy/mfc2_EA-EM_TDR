@@ -1,4 +1,4 @@
-"""replot_maps: finds the newest map run and redraws XY maps from maps.nc (no inversion)."""
+"""replot_maps: finds the newest map run and redraws the unified maps (no inversion)."""
 import os
 
 import numpy as np
@@ -27,16 +27,14 @@ def test_latest_map_run_picks_highest_number(tmp_path):
     assert rm.latest_map_run(str(tmp_path), "other") is None
 
 
-def test_replot_writes_pngs(tmp_path):
-    run = _fake_run(str(tmp_path), 1, "scn")
-    out = rm.replot_map_run(run, "scn", window_m=3.0)
-    # layer-mean binned map + one time-lapse per layer (3 layers); no scatter figure any more
-    assert len(out) == 1 + 3 and all(os.path.getsize(p) > 0 for p in out)
+def test_replot_writes_unified_maps(tmp_path):
+    run = _fake_run(str(tmp_path), 1, "scn", nt=2, npt=40, nl=3)
+    out = rm.replot_map_run(run, "scn")
+    names = sorted(os.path.basename(p) for p in out)
+    assert names == sorted(f"map_theta_t{t}_L{l}.png" for t in range(2) for l in range(3))   # no EC / WS in maps.nc
+    assert all(os.path.getsize(p) > 0 for p in out)
     assert all(os.path.dirname(p) == os.path.join(run, "replot") for p in out)
-    names = [os.path.basename(p) for p in out]
-    assert names[0] == "water_content_xy_scn_imshow_binned.png"
-    assert names[1:] == [f"water_content_xy_scn_imshow_binned_L{l}.png" for l in range(3)]
-    assert not os.path.exists(os.path.join(run, "replot", "water_content_xy_scn.png"))
+    assert not any(n.startswith("water_content") for n in os.listdir(os.path.join(run, "replot")))
 
 
 def test_load_probe_xy_real_style_file(tmp_path):
@@ -60,17 +58,13 @@ def test_epoch_labels_sorted_by_date_and_count_checked(tmp_path):
     assert rm.epoch_labels(None, 3) is None
 
 
-def test_replot_with_probes_and_labels_and_frame_guard(tmp_path, capsys):
+def test_replot_with_epoch_labels(tmp_path):
     run = _fake_run(str(tmp_path), 1, "scn", nt=2)
     em = tmp_path / "em"; em.mkdir()
     for n, d in [(1, "040820"), (2, "291020")]:
         (em / f"{n}_X_{d}.csv").write_text("X;Y\n")
-    co = tmp_path / "co.csv"; co.write_text("Pos;x;y\nU1;50;40\nU2;60;30\n")
-    out = rm.replot_map_run(run, "scn", window_m=3.0, em_dir=str(em), coord_file=str(co))
-    assert all(os.path.getsize(p) > 0 for p in out)
-    far = tmp_path / "far.csv"; far.write_text("Pos;x;y\nU1;515000;4468000\n")   # other frame
-    rm.replot_map_run(run, "scn", coord_file=str(far))
-    assert "probe markers skipped" in capsys.readouterr().out
+    out = rm.replot_map_run(run, "scn", em_dir=str(em))
+    assert out and all(os.path.getsize(p) > 0 for p in out)
 
 
 def test_stage_full_is_alias_of_none_and_help_renders(capsys):
@@ -84,19 +78,8 @@ def test_stage_full_is_alias_of_none_and_help_renders(capsys):
     assert "STAGES (--stage)" in text and "WHICH SCRIPT FOR WHICH QUESTION" in text
 
 
-def test_replot_layer_grids_without_truth(tmp_path):
-    run = _fake_run(str(tmp_path), 1, "scn", nt=2, nl=3)
-    out = rm.replot_layer_grids(run, "scn", [0.2, 0.5], window_m=3.0)
-    assert len(out) == 2 and all(os.path.getsize(p) > 0 for p in out)     # theta: XY + XZ, no interp
-    assert not any("interp" in p for p in out)
-    assert all(os.path.dirname(p) == os.path.join(run, "replot") for p in out)
-
-
-def test_cli_depths0_writes_layer_grids_too(tmp_path, capsys):
+def test_cli_writes_the_maps(tmp_path, capsys):
     run = _fake_run(str(tmp_path), 1, "scn", nt=2, nl=2)
-    assert rm.main([run, "--depths0", "0.3"]) == 0
-    printed = capsys.readouterr().out
-    assert "water_content_xy_scn_layers.png" in printed
-    assert "water_content_xy_scn_imshow_binned_L1.png" in printed
     assert rm.main([run]) == 0
-    assert "_layers.png" not in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "map_theta_t1_L1.png" in printed

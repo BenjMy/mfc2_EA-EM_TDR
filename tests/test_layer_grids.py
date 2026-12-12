@@ -97,9 +97,12 @@ def test_step6g_writes_and_never_raises(tmp_path):
               scenario_name="s", window_m=3.0)
     rep = FakeReporter()
     np.save(tmp_path / "ws_params.npy", np.tile([0.5, 2.0, 100.0, 100.0], (4, 1)))
-    assert len(step6_plots.run_step6g_layer_grids(rep, **kw)) == 15       # + ws_params xy, xz
-    assert rep.ended == ["Step 6g"]
-    kw["utm_x"] = x[:-1]
+    assert step6_plots.run_step6g_layer_grids(rep, **kw) == []            # 2-D: replaced by unified_maps.py
+    assert any("unified_maps" in line for line in rep.lines)
+    kw["utm_x"], kw["utm_y"] = None, None                                  # 1-D transect: still drawn
+    assert len(step6_plots.run_step6g_layer_grids(rep, **kw)) > 0
+    assert rep.ended == ["Step 6g", "Step 6g"]
+    kw["selected_output"] = None                                           # broken input: warns, never raises
     assert step6_plots.run_step6g_layer_grids(rep, **kw) == []
     assert any("[STEP 6g][WARN]" in line for line in rep.lines)
 

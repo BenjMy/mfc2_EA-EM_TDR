@@ -4885,7 +4885,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 # the static DEPTHS0, for the same reason EM_LAYER_WEIGHTS
                 # uses it above: it's what this fit's probe routing actually
                 # used.
-                pcd.plot_ws_params_xz(
+                # (2-D mode: the Waxman-Smits maps are maps/*_ws_L<layer>.png, see unified_maps.py)
+                if mode != "2d": pcd.plot_ws_params_xz(
                     horizon_fits=fits_step2_localized[0].horizon_fits,
                     depths0=EFFECTIVE_DEPTHS0,
                     output_dir=OUTPUT_DIR,
@@ -4907,7 +4908,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 # Only meaningful with real (x, y) spread, hence 2-D mode
                 # gating below; in 1-D mode target_y is all zeros and this
                 # would just collapse to a line.
-                if mode == "2d":
+                if False:                  # replaced by unified_maps (maps/*_ws_L<layer>.png)
                     pcd.plot_ws_params_xy(
                         horizon_fits=fits_step2_localized[0].horizon_fits,
                         output_dir=OUTPUT_DIR,
@@ -5119,20 +5120,26 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
 
         # -----------------------------------------------------------------------
         # MAP-VS-TRUTH FIGURE (synthetic mirror only): drawn BEFORE the long Step 6 plots and never allowed to stop a run
+        # UNIFIED MAPS (unified_maps.py): theta, EC and Waxman-Smits maps of every epoch and layer in ONE style,
+        # against the truth on a mirror, with the initial range / TDR / uncertainty panels on real data.
         if PLOT_MAP_VS_TRUTH != "off":
             _gt_mvt = getattr(cfg, "ground_truth_dir", None) if cfg is not None else None
-            if _gt_mvt:
-                try:
-                    import plot_map_vs_truth as _pmvt
+            try:
+                import unified_maps as _um
+                _p, _m = _um.write_all(OUTPUT_MODEL_DIR, os.path.join(OUTPUT_DIR, "maps"), truth_dir=_gt_mvt or "",
+                                       config={"cond_ranges": COND_RANGES, "depths0": list(DEPTHS0)})
+                print(f"[MAPS] {len(_p)} figures -> {os.path.join(OUTPUT_DIR, 'maps')}")
+                for _s in _m:
+                    print(f"[MAPS] {_s}")
+                if _gt_mvt:
                     import plot_calibration_vs_truth as _pcvt
-                    for _tag, _mod in (("MAP VS TRUTH", _pmvt), ("CALIBRATION VS TRUTH", _pcvt)):
-                        _p, _m = _mod.auto_figures(OUTPUT_MODEL_DIR, _gt_mvt, OUTPUT_DIR)
-                        for _f in _p:
-                            print(f"[{_tag}] {_f}")
-                        for _s in _m:
-                            print(f"[{_tag}] {_s}")
-                except Exception as _exc:                            # noqa: BLE001
-                    print(f"[MAP VS TRUTH][WARN] figure skipped: {type(_exc).__name__}: {_exc}")
+                    _p, _m = _pcvt.auto_figures(OUTPUT_MODEL_DIR, _gt_mvt, OUTPUT_DIR)
+                    for _f in _p:
+                        print(f"[CALIBRATION VS TRUTH] {_f}")
+                    for _s in _m:
+                        print(f"[CALIBRATION VS TRUTH] {_s}")
+            except Exception as _exc:                                # noqa: BLE001
+                print(f"[MAPS][WARN] figures skipped: {type(_exc).__name__}: {_exc}")
 
         # STEP 6 — WATER CONTENT VISUALISATIONS  (XZ always; XY in 2-D mode)
         # -----------------------------------------------------------------------

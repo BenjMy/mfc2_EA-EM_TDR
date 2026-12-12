@@ -1,20 +1,17 @@
 #!/usr/bin/env python3
 """
-replot_maps.py -- redraw the XY water-content maps of a finished ``--stage map`` run
-from its saved ``output_model/maps.nc``, WITHOUT re-running any inversion.
+replot_maps.py -- redraw the maps of a finished ``--stage map`` run (unified_maps.py: theta, EC and
+Waxman-Smits maps of every epoch and layer, all in the map_vs_truth style) from its saved ``output_model``,
+WITHOUT re-running any inversion.
 
 Used by ``hyp*.py --plot-map`` (see hyp_common.py); also usable directly:
 
     python replot_maps.py <map run folder> [--window-m 3.0] [--theta-limits percentile]
                           [--depths0 0.225 [...] [--gt-dir DIR]]
 
-Figures go to ``<run folder>/replot/`` (the originals are never overwritten). All are regular
-pixel grids (per-pixel mean of the points, empty pixels blank, automatic pixel size):
-    water_content_xy_<scenario>_imshow_binned.png      mean over the layers, one panel per survey
-    water_content_xy_<scenario>_imshow_binned_L<l>.png one file per layer l (own colour scale)
-With ``--depths0`` (the layer interface depths of the scenario) the layer x survey grids of
-plots/layer_grids.py are written too (``water_content_xy_<scenario>_layers*.png``, XZ sections,
-truth / error maps when ``--gt-dir`` is given).
+Figures go to ``<run folder>/replot/`` (the originals are never overwritten):
+    map_theta_t<e>_L<l>.png, map_t<e>_L<l>.png (EC), map_ws_L<l>.png      real data
+    map_vs_truth_*  (same names)                                           with --gt-dir (synthetic mirror)
 """
 from __future__ import annotations
 
@@ -27,9 +24,6 @@ import sys
 import numpy as np
 
 import maps_export as mx
-from plot_water_content import _theta_color_limits, plot_water_content_xy_timelapse
-from plots import layer_grids as _lg
-from plots.synthetic_truth import THETA_CMAP
 
 
 def latest_map_run(output_dir: str, scenario: str) -> str | None:
@@ -94,104 +88,30 @@ def load_probe_xy(coord_file: str | None) -> tuple[np.ndarray, np.ndarray] | Non
 
 def replot_map_run(run_dir: str, scenario: str, window_m: float | None = None,
                    theta_limits: str = "percentile", em_dir: str | None = None,
-                   coord_file: str | None = None) -> list[str]:
-    """Redraw the XY time-lapse maps of one map run; returns the written PNG paths.
+                   coord_file: str | None = None, gt_dir: str | None = None) -> list[str]:
+    """Redraw the maps of one map run with unified_maps.py (theta, EC and Waxman-Smits maps of every epoch and
+    layer, one style); returns the written PNG paths. ``window_m`` / ``theta_limits`` / ``coord_file`` are kept
+    for the old command line: the figures use the run's own grid and TDR positions.
 
-    ``em_dir`` -> epoch panels titled with the survey dates; ``coord_file`` -> probe markers
-    (both optional: without them the panels are 't = i' and no probes are drawn)."""
-    ds = mx.load_maps(os.path.join(run_dir, "output_model", "maps.nc"))
-    if ds is None:
-        raise FileNotFoundError(f"no readable maps.nc under {run_dir}/output_model "
-                                "(needs xarray + netcdf4)")
-    theta = np.asarray(ds["theta"].values, dtype=float) * 100.0       # m3/m3 -> % vol
-    x, y = np.asarray(ds["x"].values), np.asarray(ds["y"].values)
-    if np.unique(y).size < 2:
-        raise ValueError("this is a 1-D run (all y equal): there is no XY plan view to draw")
-    vmin, vmax = _theta_color_limits([theta], theta_limits)
-    out_dir = os.path.join(run_dir, "replot")
-    common = dict(theta_calc=theta, utm_x=x, utm_y=y, theta_vmin=vmin, theta_vmax=vmax,
-                  output_dir=out_dir, scenario_name=scenario, show_probes=False,
-                  survey_labels=epoch_labels(em_dir, theta.shape[0]))
-    probes = load_probe_xy(coord_file)
-    if probes is not None:
-        px, py = probes
-        pad = 100.0      # guard against a CRS / frame mismatch: probes must sit near the survey
-        near = (px > np.nanmin(x) - pad) & (px < np.nanmax(x) + pad) & \
-               (py > np.nanmin(y) - pad) & (py < np.nanmax(y) + pad)
-        if near.any():
-            common.update(probe_utm_x=px[near], probe_utm_y=py[near], show_probes=True)
-        else:
-            print(f"[plot-map] WARNING: no probe of {coord_file} lies within {pad:.0f} m of the "
-                  "survey points (different coordinate frame?): probe markers skipped")
-    common["cmap"] = THETA_CMAP
-    pixel = _lg.auto_pixel_size(x, y, [np.isfinite(theta[t]).any(axis=-1) for t in range(theta.shape[0])],
-                                window_m)
-    print(f"[plot-map] automatic pixel size {pixel:g} m")
-    binned = dict(render_mode="imshow", interp_method="mean", pixel_size_m=pixel, min_grid_res=4)
-    plot_water_content_xy_timelapse(**common, **binned, filename_suffix="_imshow_binned")
-    written = [os.path.join(out_dir, f"water_content_xy_{scenario}_imshow_binned.png")]
-    if theta.ndim == 3:                          # one time-lapse per layer, own colour scale
-        for l in range(theta.shape[2]):
-            lo, hi = _theta_color_limits([theta[:, :, l]], theta_limits)
-            plot_water_content_xy_timelapse(**{**common, "theta_vmin": lo, "theta_vmax": hi}, **binned,
-                                            layer_index=l, filename_suffix=f"_imshow_binned_L{l}")
-            written.append(os.path.join(out_dir, f"water_content_xy_{scenario}_imshow_binned_L{l}.png"))
-    return written
+    Without ``gt_dir`` the real-data layout is used (``map_*``); with the mirror's ``ground_truth_dir`` the
+    figures are against the truth (``map_vs_truth_*``).
+    """
+    import unified_maps as um
+    om = os.path.join(run_dir, "output_model")
+    run = um.load_run(om, gt_dir or "")
+    labels = epoch_labels(em_dir, run["n_time"])
+    paths, msgs = um.write_all(om, os.path.join(run_dir, "replot"), truth_dir=gt_dir or "", labels=labels)
+    for m in msgs:
+        print(f"[plot-map] {m}")
+    return paths
 
 
 def replot_layer_grids(run_dir: str, scenario: str, depths0, window_m: float | None = None,
                        theta_limits: str = "percentile", em_dir: str | None = None,
                        coord_file: str | None = None, gt_dir: str | None = None) -> list[str]:
-    """Layer x survey grids (plots/layer_grids.py) of one map run, from ``maps.nc``.
-
-    ``gt_dir`` (synthetic mirror: ``ground_truth_dir``) adds the truth and error maps; it needs
-    ``em_dir`` to know which survey each epoch is. The CV and the Waxman-Smits parameter maps
-    are read from the ``.npy`` files next to ``maps.nc`` and skipped when those are absent.
-    """
-    from plots import layer_grids as lgrid          # lazy: the plain XY replot does not need it
-
-    ds = mx.load_maps(os.path.join(run_dir, "output_model", "maps.nc"))
-    if ds is None:
-        raise FileNotFoundError(f"no readable maps.nc under {run_dir}/output_model")
-    theta = np.asarray(ds["theta"].values, dtype=float)
-    x, y = np.asarray(ds["x"].values, float), np.asarray(ds["y"].values, float)
-    two_d = np.unique(y).size > 1
-    fnames = dated_em_files(em_dir)
-    if len(fnames) != theta.shape[0]:
-        fnames = []
-    truth = None
-    if gt_dir:
-        try:
-            if not fnames:
-                raise ValueError(f"the dated survey files in {em_dir!r} do not match the "
-                                 f"{theta.shape[0]} epochs of the run")
-            from mirror_truth import build_theta_truth
-            truth = build_theta_truth(gt_dir, fnames, x, y, depths0)
-        except (ImportError, OSError, ValueError) as exc:
-            print(f"[plot-map] WARNING: no truth / error maps: {exc}")
-    probes = load_probe_xy(coord_file)
-    stations = np.column_stack(probes) if probes is not None else None
-    om = os.path.join(run_dir, "output_model")
-    cv_path = os.path.join(om, "cv_map.npy")
-    paths = lgrid.write_layer_grids(
-        cv_map=np.load(cv_path) if os.path.isfile(cv_path) else None,
-        theta_calc=theta, theta_true=truth,
-        theta_std=ds["theta_std_total"].values if "theta_std_total" in ds else None,
-        depths0=depths0, x_transect=x, utm_x=x if two_d else None, utm_y=y if two_d else None,
-        out_dir=os.path.join(run_dir, "replot"), scenario_name=scenario,
-        survey_labels=epoch_labels(em_dir, theta.shape[0]),
-        stations_utm=stations if two_d else None,
-        footprints=lgrid.survey_footprints(fnames) if fnames else None,
-        window_m=window_m, theta_limits=theta_limits)
-    ws = lgrid.load_ws_params(om, theta.shape[1], theta.shape[2])
-    if ws is not None:
-        paths += lgrid.write_ws_grids(
-            params=ws[0], fallback=ws[1],
-            truth=lgrid.ws_truth_params(gt_dir, x, y, depths0) if gt_dir else None,
-            depths0=depths0, out_dir=os.path.join(run_dir, "replot"), scenario_name=scenario,
-            utm_x=x if two_d else None, utm_y=y if two_d else None, x_transect=x,
-            stations_utm=stations if two_d else None, window_m=window_m)
-    return paths
+    """Kept for the old command line (``--depths0``): the layer x survey grids are now the per-epoch, per-layer maps
+    of ``replot_map_run``. Only adds the against-the-truth set when ``gt_dir`` is given."""
+    return replot_map_run(run_dir, scenario, window_m, theta_limits, em_dir, coord_file, gt_dir) if gt_dir else []
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -209,10 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--coord-file", default=None, help="sensor coordinates CSV (probe markers)")
     a = ap.parse_args(argv)
     scen = a.scenario or re.sub(r"^\d+_|_map$", "", os.path.basename(os.path.normpath(a.run_dir)))
-    paths = replot_map_run(a.run_dir, scen, a.window_m or None, a.theta_limits, a.em_dir, a.coord_file)
-    if a.depths0:
-        paths += replot_layer_grids(a.run_dir, scen, a.depths0, a.window_m or None, a.theta_limits,
-                                    a.em_dir, a.coord_file, a.gt_dir)
+    paths = replot_map_run(a.run_dir, scen, a.window_m or None, a.theta_limits, a.em_dir, a.coord_file, a.gt_dir)
     for p in paths:
         print(p)
     return 0
