@@ -294,6 +294,90 @@ def parse_em_njobs(text) -> str | int:
     return n
 
 
+# ---------------------------------------------------------------------------------------------------------
+# Forward model (EMagPy ``forwardModel``) and alpha of every scenario: --forward-model / --alpha
+# ---------------------------------------------------------------------------------------------------------
+FORWARD_MODELS = {
+    "CS": "cumulative sensitivity (fast, the reference of the cost table above)",
+    "FSlin": "full Maxwell solution, low-induction-number approximation (~16 x CS)",
+    "FSeq": "full Maxwell solution without the LIN approximation (slowest)",
+}
+
+
+def parse_forward_model(text: str) -> str:
+    """CLI value -> canonical EMagPy name; case-insensitive (``fslin`` -> ``FSlin``)."""
+    for name in FORWARD_MODELS:
+        if str(text).lower() == name.lower():
+            return name
+    raise argparse.ArgumentTypeError(f"unknown forward model {text!r}; choose from {list(FORWARD_MODELS)}")
+
+
+def fm_tag(models) -> str:
+    """Suffix of cache_tag / output_dir / files for a forward-model choice: ``fm-cs`` or ``fm-cs-fslin``."""
+    return "fm-" + "-".join(str(m).lower() for m in models)
+
+
+def alpha_tag(alphas) -> str:
+    return "alpha-" + "-".join(f"{a:g}" for a in alphas)
+
+
+def _tag_paths(scenario: dict, tag: str) -> None:
+    for key in _PATH_KEYS:
+        val = scenario.get(key)
+        if isinstance(val, str) and not val.endswith(f"_{tag}"):
+            scenario[key] = f"{val}_{tag}"
+
+
+def apply_forward_model(cfg: dict, models, *, tag_paths: bool = True) -> dict:
+    """Deep copy of a scenarios file content with ``param_grid.forwardModel`` = ``models`` everywhere.
+
+    Same rule as ``apply_em_method``: only the entries that carry their own ``forwardModel`` change, the ones
+    that ``extend`` a parent inherit it.  EVERY entry's ``cache_tag`` / ``output_dir`` gets ``_fm-<models>`` (the
+    children of a hypothesis have their own), so runs with another forward model never share a cache or a
+    run folder.
+    """
+    models = [parse_forward_model(m) for m in models]
+    if not models or len(set(models)) != len(models):
+        raise ValueError(f"forward models must be a non-empty list without repeats, got {models}")
+    out = copy.deepcopy(cfg)
+    for key, entry in out.items():
+        if key.startswith("_") or not isinstance(entry, dict):
+            continue
+        pg = entry.get("param_grid")
+        if isinstance(pg, dict) and "forwardModel" in pg:
+            pg["forwardModel"] = list(models)
+        if tag_paths:                       # children have their own cache_tag / output_dir: tag every entry
+            _tag_paths(entry, fm_tag(models))
+    if isinstance(out.get("_comment"), list):
+        out["_comment"] = [*out["_comment"], f"forwardModel switched to {models} by em_options.py (--forward-model)."]
+    return out
+
+
+def apply_alpha(cfg: dict, alphas, *, tag_paths: bool = True) -> dict:
+    """Deep copy with the alpha (vertical smoothing) list = ``alphas`` everywhere.
+
+    ``alpha_range_log`` of a scenario wins over ``param_grid.alpha`` (scenario_loader), so it is dropped from
+    every entry that has one.  Entries without their own ``param_grid`` inherit from the parent as usual.
+    """
+    alphas = [float(a) for a in alphas]
+    if not alphas or any(a < 0 for a in alphas):
+        raise ValueError(f"alpha must be a non-empty list of values >= 0, got {alphas}")
+    out = copy.deepcopy(cfg)
+    for key, entry in out.items():
+        if key.startswith("_") or not isinstance(entry, dict):
+            continue
+        has_grid = isinstance(entry.get("param_grid"), dict)
+        if has_grid or "alpha_range_log" in entry:
+            entry.pop("alpha_range_log", None)
+            if has_grid:
+                entry["param_grid"]["alpha"] = list(alphas)
+        if tag_paths:
+            _tag_paths(entry, alpha_tag(alphas))
+    if isinstance(out.get("_comment"), list):
+        out["_comment"] = [*out["_comment"], f"alpha set to {alphas} by em_options.py (--alpha)."]
+    return out
+
+
 def derived_path(config_path: str, em: str) -> str:
     root, ext = os.path.splitext(config_path)
     return f"{root}_{em}{ext or '.json'}"

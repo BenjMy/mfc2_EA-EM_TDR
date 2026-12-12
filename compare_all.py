@@ -18,6 +18,8 @@ Numbers per run
     truth_rmse_pct  theta RMSE against the known truth [% vol] (synthetic mirror only)
     d_*             change with respect to the reference; negative = better
 
+The estimated Waxman-Smits parameters of the same runs are compared by compare_params.py.
+
 A change is only computed between runs of the same dataset, same --stage and same --fast status; the
 truth change also needs the same number of cells.
 """
@@ -47,6 +49,7 @@ SHELL_SETTINGS = {
 }
 # setting name -> field of the scenario config (run_manifest.json)
 CONFIG_SETTINGS = {
+    "alpha_log": "alpha_range_log",
     "depths0": "depths0", "fixed_depths": "fixed_depths", "ws_fixed": "ws_fixed_params",
     "bandwidth": "ws_localized_bandwidth", "bw_sweep": "ws_localized_bandwidth_sweep",
     "min_gain": "ws_localized_min_gain", "k_selection": "k_selection", "mcmc_rep": "mcmc_rep",
@@ -79,6 +82,8 @@ def run_settings(config: dict, shell: dict) -> dict:
     out = {k: config.get(f) for k, f in CONFIG_SETTINGS.items()}
     grid = config.get("param_grid") or {}
     out["em"] = grid.get("method")
+    out["fm"] = grid.get("forwardModel")
+    out["alpha"] = grid.get("alpha")
     out["beta"], out["gamma"] = grid.get("beta"), grid.get("gamma")
     for k, arg in SHELL_SETTINGS.items():
         value = shell.get(arg, "")
@@ -126,6 +131,20 @@ def truth_rmse(run_dir: str, truth_dir: str | None) -> tuple[float | None, int |
         return None, None
 
 
+def stage_of(run_dir: str, manifest: dict, shell: dict) -> str:
+    """calibrate / map / full / none. The run folder name ends with the stage (``0005_<scenario>_calibrate``),
+    which does not depend on any report being present; then the manifest, then the shell launch table."""
+    name = os.path.basename(os.path.normpath(run_dir or ""))
+    for stage in ("calibrate", "map"):
+        if name.endswith("_" + stage):
+            return stage
+    for value in (manifest.get("stage"), shell.get("stage")):
+        word = str(value or "").split(" ")[0].strip("`")
+        if word in ("calibrate", "map", "full"):
+            return word
+    return "none"
+
+
 def describe_run(row: dict) -> dict:
     """One run-log row + what its run folder knows."""
     run_dir = row.get("output_dir", "")
@@ -134,7 +153,7 @@ def describe_run(row: dict) -> dict:
         manifest = {}                          # folder re-used by a later run
     config = manifest.get("config") or {}
     shell = shell_arguments(run_dir) if manifest else {}
-    stage = manifest.get("stage") or shell.get("stage", "").split(" ")[0] or "none"
+    stage = stage_of(run_dir, manifest, shell)
     quick = shell.get("quick", "").startswith("true")
     rmse = parse_leading_number(row.get("rmse_pct"))
     if not np.isfinite(rmse):
@@ -149,7 +168,7 @@ def describe_run(row: dict) -> dict:
         "val_rmse_pct": num(parse_leading_number(row.get("val_rmse_pct"))),
         "truth_rmse_pct": t_rmse, "n_cells": n_cells, "rsr": row.get("rsr", ""), "K": K,
         "runtime_s": row.get("runtime_s", ""), "run_id": row.get("run_id", ""), "output_dir": run_dir,
-        "_settings": run_settings(config, shell) if manifest else {}, "_quick": quick,
+        "_settings": run_settings(config, shell) if manifest else {}, "_quick": quick, "_config": config,
         "_data": (row.get("data_source"), truth_dir, config.get("em_data_dir")),
         "_time": row.get("timestamp", ""),
     }
@@ -267,7 +286,15 @@ def table(rows: list[dict]) -> str:
     return "\n".join("  ".join(v.ljust(width[i]) for i, v in enumerate(line)).rstrip() for line in cells)
 
 
-def plot(rows: list[dict], path: str) -> None:
+def by_stage(rows: list[dict]) -> dict[str, list[dict]]:
+    """{stage: its runs}, in the order of ``rows``; the un-split run ('none') is called 'full'."""
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        out.setdefault("full" if r["stage"] == "none" else r["stage"], []).append(r)
+    return out
+
+
+def plot(rows: list[dict], path: str, stage: str) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -276,7 +303,7 @@ def plot(rows: list[dict], path: str) -> None:
                        ("truth_rmse_pct", "theta RMSE vs truth [% vol]")):
         if any(r[key] is not None for r in rows):
             panels.append((key, title))
-    labels = [f"{r['scenario']} | {r['run']} | {r['stage']}{'  (ref)' if r['ref'] else ''}" for r in rows]
+    labels = [f"{r['scenario']} | {r['run']}{'  (ref)' if r['ref'] else ''}" for r in rows]
     fig, axes = plt.subplots(1, len(panels), sharey=True, squeeze=False,
                              figsize=(5 + 3.5 * len(panels), 1.5 + 0.35 * len(rows)))
     y = np.arange(len(rows))
@@ -288,13 +315,15 @@ def plot(rows: list[dict], path: str) -> None:
     axes[0][0].set_yticks(y)
     axes[0][0].set_yticklabels(labels, fontsize=7)
     axes[0][0].invert_yaxis()
+    fig.suptitle(f"stage: {stage}", fontsize=10)
     fig.tight_layout()
     fig.savefig(path, dpi=140)
     plt.close(fig)
 
 
 def report(roots: list[str], out_dir: str, refs: list[str] | None = None, log_path: str | None = None) -> int:
-    """Collect, compare, print and write ``compare_all.csv`` / ``.png``. 0 = a comparison was written."""
+    """Collect, compare, print and write ``compare_all.csv`` and one ``compare_all_<stage>.png`` per stage.
+    0 = a comparison was written."""
     log_path = log_path or run_log.DEFAULT_RUN_LOG
     rows, n_failed = collect(roots, log_path)
     outside = None
@@ -329,12 +358,21 @@ def report(roots: list[str], out_dir: str, refs: list[str] | None = None, log_pa
         w.writeheader()
         w.writerows(rows)
     print(f"[compare] wrote {csv_path}")
+    for old in ("compare_all.png", "compare_params.png", "compare_params_spatial.png"):
+        if os.path.isfile(os.path.join(out_dir, old)):     # single figures of the previous version
+            os.remove(os.path.join(out_dir, old))
+    for stage, members in by_stage(rows).items():          # calibrate and map: separate figures
+        try:
+            png = os.path.join(out_dir, f"compare_all_{stage}.png")
+            plot(members, png, stage)
+            print(f"[compare] wrote {png}")
+        except Exception as exc:  # noqa: BLE001 - the table is the result, the figure is a bonus
+            print(f"[compare] {stage} figure skipped: {exc}")
     try:
-        png = os.path.join(out_dir, "compare_all.png")
-        plot(rows, png)
-        print(f"[compare] wrote {png}")
-    except Exception as exc:  # noqa: BLE001 - the table is the result, the figure is a bonus
-        print(f"[compare] figure skipped: {exc}")
+        import compare_params
+        compare_params.report(rows, out_dir)
+    except Exception as exc:  # noqa: BLE001 - never lose the performance table
+        print(f"[compare] parameter comparison skipped: {exc}")
     return 0
 
 

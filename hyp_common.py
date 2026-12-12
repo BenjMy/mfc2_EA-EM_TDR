@@ -146,6 +146,10 @@ def passthrough_args(args: argparse.Namespace) -> list[str]:
         out += ["--layer0-prior", args.layer0_prior]
     if getattr(args, "mcmc_rep", None) is not None:
         out += ["--mcmc-rep", str(args.mcmc_rep)]
+    if getattr(args, "gamma", None):
+        out += ["--gamma", *[f"{g:g}" for g in args.gamma]]
+    if getattr(args, "em_njobs", None) is not None:
+        out += ["--em-njobs", str(args.em_njobs)]
     return out
 
 
@@ -262,6 +266,22 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_out_dir: str,
     g.add_argument("--fast", action="store_true",
                    help=f"smoke test: --quick, {FAST_EPOCHS} epochs, probe points only (not a result; "
                         "cannot be combined with --stage map)")
+
+    g = ap.add_argument_group("EM forward model and inversion settings (real case)")
+    g.add_argument("--forward-model", nargs="+", type=em_options.parse_forward_model, default=None, metavar="FM",
+                   help="EMagPy forward model(s) of every scenario, one or several as an ensemble axis: "
+                        + " | ".join(f"{k} = {v}" for k, v in em_options.FORWARD_MODELS.items())
+                        + ". Default: the scenario's own (the real ones: FSlin CS). Cache and run folders get "
+                          "a '_fm-<models>' suffix")
+    g.add_argument("--alpha", nargs="+", type=float, default=None, metavar="A",
+                   help="vertical-smoothing (alpha) values of the EM inversion to sweep, e.g. --alpha 0.001 0.03 "
+                        "(replaces the scenario's alpha sweep; folders get '_alpha-<values>'). Every value "
+                        "multiplies the number of Step 1 inversions")
+    g.add_argument("--gamma", nargs="+", type=float, default=None, metavar="G",
+                   help="temporal-regularisation (gamma) values to sweep, time-lapse runs only, e.g. --gamma 0 5 10")
+    g.add_argument("--em-njobs", type=em_options.parse_em_njobs, default=None, metavar="{auto,N}",
+                   help="cores used INSIDE each EM inversion task (same as '-- --em-njobs N'); only helps when there "
+                        "are fewer tasks than cores, typically --stage map")
 
     g = ap.add_argument_group("ensemble size and K selection (forwarded to run_one_scenario.sh)")
     g.add_argument("--beta", nargs="+", type=float, default=None, metavar="B",
@@ -437,7 +457,7 @@ def split_extra(argv: list[str]) -> tuple[list[str], list[str]]:
 def add_compare_args(g) -> None:
     g.add_argument("--compare-all", action="store_true",
                    help="after the runs, compare ALL finished runs of this study folder (earlier ones included): "
-                        "table + compare_all.csv/.png")
+                        "table, csv files and separate figures per stage")
     g.add_argument("--compare-only", action="store_true",
                    help="run NOTHING, only compare the finished runs")
     g.add_argument("--compare-ref", nargs="+", default=None, metavar="REF",
@@ -484,6 +504,20 @@ def execute(*, tag: str, cfg: dict, names: list[str], args: argparse.Namespace,
         ftag = f"{tag}_{em}"
         plan_lines = [*plan_lines, f"EM method: {em_options.method_name(em)} (param_grid.method; cache_tag / output_dir "
                                    f"suffixed '_{em}'; files '{ftag}_*')"]
+    fms = getattr(args, "forward_model", None)
+    if fms:                               # --forward-model: the same scenarios with another forward model
+        cfg = em_options.apply_forward_model(cfg, fms)
+        ftag = f"{ftag}_{em_options.fm_tag(fms)}"
+        plan_lines = [*plan_lines, f"forward model: {', '.join(fms)} (param_grid.forwardModel; cache_tag / output_dir "
+                                   f"suffixed '_{em_options.fm_tag(fms)}')"]
+        if "FSeq" in fms or "FSlin" in fms:
+            plan_lines.append("NOTE: FSlin costs ~16 x CS and FSeq even more (em_options.py)")
+    alphas = getattr(args, "alpha", None)
+    if alphas:                            # --alpha: replaces the scenario's alpha sweep
+        cfg = em_options.apply_alpha(cfg, alphas)
+        ftag = f"{ftag}_{em_options.alpha_tag(alphas)}"
+        plan_lines = [*plan_lines, f"alpha: {' '.join(f'{a:g}' for a in alphas)} (replaces the scenario's alpha sweep; "
+                                   f"folders suffixed '_{em_options.alpha_tag(alphas)}')"]
     cfg_path = os.path.join(args.out_dir, f"{ftag}_scenarios.json")
     with open(cfg_path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)

@@ -51,3 +51,10 @@ def test_figures_are_split_by_stage():
     rows = [_row("a", 1.0), _row("b", 2.0, stage="map"), _row("c", 3.0, stage="none")]
     assert {k: [r["run"] for r in v] for k, v in ca.by_stage(rows).items()} == {
         "calibrate": ["a"], "map": ["b"], "full": ["c"]}
+
+
+def test_stage_comes_from_the_run_folder_name_first():
+    assert ca.stage_of("out/0005_real_x_calibrate", {}, {}) == "calibrate"
+    assert ca.stage_of("out/0006_real_x_quick_map/", {}, {"stage": "full"}) == "map"
+    assert ca.stage_of("out/0007_real_x", {}, {"stage": "full (x)"}) == "full"
+    assert ca.stage_of("out/0007_real_x", {}, {}) == "none"
