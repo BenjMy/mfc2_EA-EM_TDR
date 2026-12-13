@@ -39,6 +39,6 @@ def test_shared_options_parse_and_are_forwarded():
     import argparse
     ap = argparse.ArgumentParser()
     hc.add_common_args(ap, default_out_dir="x")
-    args = ap.parse_args(["--forward-model", "fslin", "CS", "--alpha", "0.03", "--gamma", "0", "5", "--em-njobs", "4"])
+    args = ap.parse_args(["--forward-model", "fslin", "CS", "--alpha", "0.03", "--gamma", "0", "5", "--em-njobs", "4", "--window-m", "5"])
     assert args.forward_model == ["FSlin", "CS"] and args.alpha == [0.03] and args.em_njobs == 4
-    assert hc.passthrough_args(args) == ["--gamma", "0", "5", "--em-njobs", "4"]
+    assert hc.passthrough_args(args) == ["--gamma", "0", "5", "--em-njobs", "4", "--window-m", "5"]

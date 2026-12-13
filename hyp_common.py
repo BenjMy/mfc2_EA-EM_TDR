@@ -150,6 +150,8 @@ def passthrough_args(args: argparse.Namespace) -> list[str]:
         out += ["--gamma", *[f"{g:g}" for g in args.gamma]]
     if getattr(args, "em_njobs", None) is not None:
         out += ["--em-njobs", str(args.em_njobs)]
+    if getattr(args, "window_m", None) is not None:
+        out += ["--window-m", f"{args.window_m:g}"]
     return out
 
 
@@ -279,6 +281,10 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_out_dir: str,
                         "multiplies the number of Step 1 inversions")
     g.add_argument("--gamma", nargs="+", type=float, default=None, metavar="G",
                    help="temporal-regularisation (gamma) values to sweep, time-lapse runs only, e.g. --gamma 0 5 10")
+    g.add_argument("--window-m", type=float, default=None, metavar="M",
+                   help="half-width [m] of the spatial window that matches a TDR station to EM points. A station with "
+                        "no EM point inside it is left out of the calibration (the scenarios use 1 m: on the real "
+                        "case 17 of 20 stations were dropped). Same as '-- --window-m M'")
     g.add_argument("--em-njobs", type=em_options.parse_em_njobs, default=None, metavar="{auto,N}",
                    help="cores used INSIDE each EM inversion task (same as '-- --em-njobs N'); only helps when there "
                         "are fewer tasks than cores, typically --stage map")

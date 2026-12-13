@@ -2075,7 +2075,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             if (cfg is None or getattr(cfg, "swc_depths", None) is None)
             else str(cfg.swc_depths)
         ),
-        "window_m":           getattr(cfg, "window_m", 1.0) if cfg is not None else 1.0,
+        "window_m":           (window_m if window_m is not None                 # the value really used (--window-m wins)
+                               else (getattr(cfg, "window_m", 1.0) if cfg is not None else 1.0)),
         "alpha_range_log":    str(getattr(cfg, "alpha_range_log", None) if cfg is not None else None),
         "ws_fixed_params":    str(WS_FIXED_PARAMS) if WS_FIXED_PARAMS else "(none — a/m/sigma_w/sigma_s all free)",
         "ws_bounds":          str(WS_BOUNDS_OVERRIDE) if WS_BOUNDS_OVERRIDE else "(defaults — EMmethod.WS_BOUNDS)",

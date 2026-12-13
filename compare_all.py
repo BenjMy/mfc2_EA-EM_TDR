@@ -46,6 +46,7 @@ SHELL_SETTINGS = {
     "beta": "beta", "gamma": "gamma", "bandwidth": "ws-localized-bandwidth",
     "bw_sweep": "ws-localized-bandwidth-sweep", "min_gain": "ws-localized-min-gain", "k_selection": "k-selection",
     "mcmc_rep": "mcmc-rep", "layer0_prior": "layer0-prior", "split": "train-val-split", "drop_coils": "drop-coils",
+    "window_m": "window-m",
 }
 # setting name -> field of the scenario config (run_manifest.json)
 CONFIG_SETTINGS = {
@@ -53,7 +54,7 @@ CONFIG_SETTINGS = {
     "depths0": "depths0", "fixed_depths": "fixed_depths", "ws_fixed": "ws_fixed_params",
     "bandwidth": "ws_localized_bandwidth", "bw_sweep": "ws_localized_bandwidth_sweep",
     "min_gain": "ws_localized_min_gain", "k_selection": "k_selection", "mcmc_rep": "mcmc_rep",
-    "layer0_prior": "layer0_prior", "split": "train_val_split",
+    "layer0_prior": "layer0_prior", "split": "train_val_split", "window_m": "window_m",
 }
 COLUMNS = ["rank", "ref", "study", "scenario", "stage", "run", "settings", "status", "rmse_pct", "d_rmse_pct",
            "val_rmse_pct", "truth_rmse_pct", "d_truth_rmse_pct", "n_cells", "rsr", "K", "runtime_s", "run_id",
