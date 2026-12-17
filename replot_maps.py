@@ -127,11 +127,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gt-dir", default=None, help="synthetic mirror ground_truth_dir (adds truth / error maps; needs --em-dir)")
     ap.add_argument("--em-dir", default=None, help="EM survey folder (epoch dates in the panel titles)")
     ap.add_argument("--coord-file", default=None, help="sensor coordinates CSV (probe markers)")
+    ap.add_argument("--clean-old", action="store_true",
+                    help="also delete the run's old-style map figures (water_content_*.png, ...; see clean_old_figures.py)")
     a = ap.parse_args(argv)
     scen = a.scenario or re.sub(r"^\d+_|_map$", "", os.path.basename(os.path.normpath(a.run_dir)))
     paths = replot_map_run(a.run_dir, scen, a.window_m or None, a.theta_limits, a.em_dir, a.coord_file, a.gt_dir)
     for p in paths:
         print(p)
+    if a.clean_old:
+        import clean_old_figures
+        clean_old_figures.clean(a.run_dir, delete=True)
     return 0
 
 

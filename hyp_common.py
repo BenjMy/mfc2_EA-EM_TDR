@@ -321,9 +321,12 @@ def add_common_args(ap: argparse.ArgumentParser, *, default_out_dir: str,
                    help="run NOTHING: redraw the XY water-content maps (probe markers, survey dates) of the "
                         "newest finished map run of each scenario from its output_model/maps.nc, into "
                         "<run folder>/replot/")
+    g.add_argument("--clean-old", action="store_true",
+                   help="with --plot-map: also delete the old-style map figures (water_content_*.png, ...) of "
+                        "that run folder (see clean_old_figures.py)")
 
 
-def _plot_maps_only(cfg: dict, names: list[str], cfg_path: str) -> int:
+def _plot_maps_only(cfg: dict, names: list[str], cfg_path: str, clean_old: bool = False) -> int:
     """``--plot-map``: redraw the maps of the newest map run of every scenario, no inversion."""
     import replot_maps
     failed = []
@@ -349,6 +352,9 @@ def _plot_maps_only(cfg: dict, names: list[str], cfg_path: str) -> int:
                     run_dir, n, sc.depths0, window_m=window_m, em_dir=em_dir,
                     coord_file=coord_file, gt_dir=getattr(sc, "ground_truth_dir", None)):
                 print(f"[plot-map] {p}")
+            if clean_old:
+                import clean_old_figures
+                clean_old_figures.clean(run_dir, delete=True, log=lambda m: print(f"[plot-map] {m}"))
         except (OSError, ValueError) as exc:
             print(f"!!! {n}: {exc}")
             failed.append(n)
@@ -551,7 +557,7 @@ def execute(*, tag: str, cfg: dict, names: list[str], args: argparse.Namespace,
     if args.dry_run:
         return 0
     if getattr(args, "plot_map", False):
-        return _plot_maps_only(cfg, names, cfg_path)
+        return _plot_maps_only(cfg, names, cfg_path, clean_old=getattr(args, "clean_old", False))
 
     rows, failed = [], []
     summary_path = os.path.join(args.out_dir, f"{ftag}_summary.csv")
