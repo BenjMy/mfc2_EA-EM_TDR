@@ -214,6 +214,16 @@ def generate_command(depths0: list[float], settings: dict | None) -> str:
     if df != "FSlin":                     # the generator default
         cmd.append(f"--data-forward {df}")
         suffix = f"_df{df}"
+    inst = s.get("instrument")
+    if inst:
+        import em_instruments
+        cmd += [f"--instrument {inst['name']}", f"--orientation {inst['orientation']}"]
+        if inst.get("height") is not None:
+            cmd.append(f"--height {inst['height']:g}")
+        if inst.get("eca_noise_abs") is not None:
+            cmd.append(f"--eca-noise-abs {inst['eca_noise_abs']:g}")
+        it = em_instruments.tag(inst["name"], inst["orientation"], inst.get("height"))
+        suffix += f"_{it}" if it else ""
     cmd.append(f"--tag {depths_tag(depths0)}_ws{ws}{suffix}")
     return (" ".join(cmd) + "   # stations, epochs, layout and seed at their defaults: "
             "add them if the base mirror used other values")
