@@ -254,29 +254,16 @@ def main() -> None:
 
             vmax = float(np.nanpercentile(theta_true_pct, 98))
             vmax = max(5.0, np.ceil(vmax / 5) * 5)
-            timelapse = n_time > 1
-
+            import unified_maps as _um        # one figure style for every map (see unified_maps.py)
+            _st = (np.column_stack([probe_utm_x, probe_utm_y])
+                   if probe_utm_x is not None and probe_utm_y is not None else None)
             for l in range(n_layers):
-                if timelapse:
-                    pwc.plot_water_content_xy_timelapse(
-                        theta_calc=theta_true_pct, utm_x=ref_xy[0], utm_y=ref_xy[1],
-                        layer_index=l, theta_vmin=0.0, theta_vmax=vmax,
-                        output_dir=cfg.output_dir,
-                        scenario_name=f"{cfg.name}_truth_horizon{l}",
-                        probe_utm_x=probe_utm_x, probe_utm_y=probe_utm_y,
-                    )
-                else:
-                    pwc.plot_water_content_xy(
-                        theta_calc=theta_true_pct[0], utm_x=ref_xy[0], utm_y=ref_xy[1],
-                        layer_index=l, theta_vmin=0.0, theta_vmax=vmax,
-                        title=(f"Soil Water Content (XY) — Ground Truth — "
-                               f"{cfg.name} — horizon {l}"),
-                        output_path=os.path.join(
-                            cfg.output_dir,
-                            f"water_content_xy_{cfg.name}_truth_horizon{l}.png",
-                        ),
-                        probe_utm_x=probe_utm_x, probe_utm_y=probe_utm_y,
-                    )
+                _um.draw_channels(
+                    ref_xy[0], ref_xy[1],
+                    [dict(title=f"true theta, epoch {t}", vals=theta_true_pct[t, :, l], cmap="viridis",
+                          vmin=0.0, vmax=vmax, label=_um.THETA_UNIT) for t in range(n_time)],
+                    f"{cfg.name}: ground truth, horizon {l}",
+                    os.path.join(cfg.output_dir, f"map_truth_{cfg.name}_L{l}.png"), stations=_st)
             print(f"[TRUTH-PLOT] Wrote {n_layers} per-horizon XY ground-truth "
                   f"map(s) to '{cfg.output_dir}'")
 
@@ -314,7 +301,7 @@ def main() -> None:
             ec_fig_path = psol.plot_solution_ec_bulk(
                 ec_optimal=ec_optimal, depths0=cfg.depths0, layer_centers=layer_centers,
                 output_dir=cfg.output_dir, ec_bulk_true=ec_bulk_true,
-                K=K, rmse=rmse_val, scenario_name=cfg.name, timelapse=timelapse,
+                K=K, rmse=rmse_val, scenario_name=cfg.name, timelapse=n_time > 1,
             )
             print(f"[TRUTH-PLOT] Wrote {ec_fig_path}")
         except Exception as e:

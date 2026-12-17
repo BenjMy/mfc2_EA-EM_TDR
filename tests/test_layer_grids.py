@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
+import plot_water_content as pwc
 
 from plots import layer_grids as lg
 from steps import step6_plots
@@ -20,49 +20,19 @@ def _field(nt=3):
     return x, y, calc, truth
 
 
-def _panels(fig):
-    return [a for a in fig.axes if a.get_label() != "<colorbar>"]
-
-
-def test_grid_has_shared_limits_titles_and_blank_nan(tmp_path):
-    x, y, calc, _ = _field()
-    titles = [[f"L{l} t{t}" for t in range(3)] for l in range(4)]
-    fig = lg.plot_xy_layer_time_grid(
-        calc * 100, x, y, DEPTHS, ["a", "b", "c"], str(tmp_path / "g.png"), vmin=10, vmax=30,
-        cmap="YlGnBu", label="theta", title="t", pixel_size_m=6.0, panel_titles=titles)
-    panels = _panels(fig)
-    assert len(panels) == 12
-    assert {a.images[0].get_clim() for a in panels} == {(10, 30)}
-    assert [a.get_title() for a in panels] == [s for row in titles for s in row]
-    first = np.ma.filled(panels[0].images[0].get_array().astype(float), np.nan)
-    assert np.isnan(first[0, 0]) and np.isfinite(first).sum() == x.size - 1
-
-
 def test_error_stats_signed_and_nan_aware():
     s = lg.error_stats([3.0, -3.0, np.nan])
     assert (s["rmse"], s["mae"], s["bias"]) == (3.0, 3.0, 0.0)
     assert np.isnan(lg.error_stats([np.nan])["rmse"])
 
 
-def test_write_all_with_truth_and_per_layer_rmse(tmp_path, monkeypatch):
+def test_write_all_with_truth_xz_only(tmp_path):
     x, y, calc, truth = _field()
-    seen = {}
-    real = lg.plot_xy_layer_time_grid
-
-    def spy(*a, **kw):
-        seen[a[5].rsplit("_layers", 1)[1]] = kw
-        return real(*a, **kw)
-
-    monkeypatch.setattr(lg, "plot_xy_layer_time_grid", spy)
     paths = lg.write_layer_grids(
         theta_calc=calc, theta_true=truth, theta_std=calc * 0.1, cv_map=calc * 0.1,
-        depths0=DEPTHS, x_transect=x, utm_x=x, utm_y=y, out_dir=str(tmp_path),
-        scenario_name="s", window_m=3.0)
-    assert len(paths) == 13 and all((tmp_path / p).is_file() for p in paths)   # 6 XY + 6 XZ + rmse_time
-    assert not any("interp" in p for p in paths)
-    assert "RMSE 2.00" in seen["_error.png"]["row_labels"][2]
-    assert "bias +3.00" in seen["_abs_error.png"]["row_labels"][3]
-    assert seen[".png"]["vmin"] == seen["_truth.png"]["vmin"]
+        depths0=DEPTHS, x_transect=x, out_dir=str(tmp_path), scenario_name="s", window_m=3.0)
+    assert len(paths) == 6 and all((tmp_path / p).is_file() for p in paths)   # XZ only, no plan view
+    assert all("water_content_xz_s_layers" in p for p in paths)
 
 
 def test_real_data_no_truth_and_1d(tmp_path):
@@ -79,12 +49,6 @@ def test_shape_mismatch_truth_is_skipped(tmp_path):
                                  x_transect=x, out_dir=str(tmp_path), scenario_name="s",
                                  log=log.append)
     assert len(paths) == 1 and "truth shape" in log[0]
-
-
-def test_footprints(tmp_path):
-    f = tmp_path / "1_a.csv"
-    f.write_text("X;Y;Q\n1;2;3\n5;9;3\n")
-    assert lg.survey_footprints([str(f), str(tmp_path / "missing.csv")]) == [(1, 5, 2, 9), None]
 
 
 def test_step6g_writes_and_never_raises(tmp_path):
@@ -122,7 +86,7 @@ def test_auto_pixel_follows_track_spacing():
         x, y = _tracks(spacing)
         p = lg.auto_pixel_size(x, y, window_m=1.0)
         assert spacing - 1.5 <= p <= spacing + 2.0
-        grid, _, counts = lg._bin_stats_to_grid(x, y, np.ones_like(x), stat="mean",
+        grid, _, counts = pwc._bin_stats_to_grid(x, y, np.ones_like(x), stat="mean",
                                                 pixel_size_m=p, min_grid_res=4)
         assert (counts > 0).mean() >= 0.9
 

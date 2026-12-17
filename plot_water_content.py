@@ -12,17 +12,15 @@ XZ panels  — classic cross-section: distance along transect (x-axis) vs.
               depth (z-axis).  Available in single-epoch and time-lapse
               grid layouts.
 
-XY panels  — plan-view map: easting (x-axis) vs. northing (y-axis),
-              coloured by θ averaged over all layers (or a chosen layer).
-              Only meaningful in 2-D mode when utm_x / utm_y coordinates
-              are available.
+XY (plan-view) maps of 2-D runs are NOT drawn here any more: they are
+the per-epoch, per-layer maps of ``unified_maps.py`` (maps/map_*.png).
+The ``utm_x`` / ``utm_y`` / ``probe_utm_*`` / ``xy_*`` arguments that the
+pipeline wrappers still accept are ignored (kept so old callers work).
 
 Public API
 ----------
     plot_water_content_section(...)        Single-epoch XZ section.
     plot_water_content_timelapse(...)      Grid of XZ panels, one per epoch.
-    plot_water_content_xy(...)             Plan-view XY map (2-D mode).
-    plot_water_content_xy_timelapse(...)   Grid of XY panels, one per epoch.
     plot_water_content_paired(...)         Paired θ / CV XZ panels.
     plot_from_pipeline(...)                Convenience wrapper called from
                                            run_pipeline.main().
@@ -106,50 +104,6 @@ def _add_hatching(
                 ax.add_patch(rect)
 
 
-def _hatch_low_coverage_xy(
-    ax: plt.Axes,
-    sparse_mask: np.ndarray,   # (ny, nx) bool -- True where pixel is sparse
-    extent: tuple[float, float, float, float],
-    hatch: str = "///",
-    edgecolor: str = "grey",
-    linewidth: float = 0.4,
-    alpha: float = 0.6,
-) -> None:
-    """
-    Overlay a coverage hatch on an XY ``imshow`` raster -- the plan-view
-    counterpart of ``_add_hatching`` used on the XZ cross-section.
-
-    ``_add_hatching`` draws one rectangle patch per flagged cell, which is
-    fine for a handful of XZ (n_x x n_layers) cells but far too slow for a
-    200x200+ XY raster. Instead this draws a single hatched ``contourf``
-    region over the pixels flagged in ``sparse_mask``, sampled at the same
-    pixel centers implied by ``extent`` (see ``_interpolate_to_grid``), so
-    the hatch lines up exactly with the ``ax.imshow(..., extent=extent)``
-    raster it overlays.
-    """
-    if not np.any(sparse_mask):
-        return
-    ny, nx = sparse_mask.shape
-    xmin, xmax, ymin, ymax = extent
-    dx = (xmax - xmin) / nx
-    dy = (ymax - ymin) / ny
-    x_centers = xmin + dx * (np.arange(nx) + 0.5)
-    y_centers = ymin + dy * (np.arange(ny) + 0.5)
-    mask_vals = np.where(sparse_mask, 1.0, 0.0)
-
-    cs = ax.contourf(
-        x_centers, y_centers, mask_vals,
-        levels=[0.5, 1.5], colors="none", hatches=[hatch], alpha=0.0,
-    )
-    # QuadContourSet.collections is deprecated (but still present) on newer
-    # matplotlib; fall back to treating cs itself as the single artist.
-    artists = getattr(cs, "collections", None) or [cs]
-    for artist in artists:
-        artist.set_edgecolor(edgecolor)
-        artist.set_linewidth(linewidth)
-        artist.set_alpha(alpha)
-
-
 _COVERAGE_STYLES = ("alpha", "hatch", "none")
 _THETA_LIMIT_MODES = ("zero_p98", "percentile")
 THETA_PERCENTILES = (10.0, 90.0)     # default colour range of the theta maps
@@ -181,52 +135,6 @@ def _theta_color_limits(arrays, mode: str = "percentile",
     if vmax - vmin < 1.0:
         vmax = vmin + 1.0
     return vmin, vmax
-
-
-def _coverage_alpha(counts: np.ndarray, threshold: int, alpha_min: float = 0.35) -> np.ndarray:
-    """
-    Per-pixel opacity for an XY raster from the number of raw points in each
-    pixel: ``alpha_min`` for a pixel with no point, rising linearly to 1.0 at
-    ``threshold + 1`` points (a pixel is "sparse" when it holds <= threshold
-    points, same convention as the hatch). Replaces the hatch as the default
-    way of flagging weakly supported pixels.
-    """
-    alpha_min = float(np.clip(alpha_min, 0.0, 1.0))
-    full = float(threshold) + 1.0
-    frac = np.clip(np.asarray(counts, dtype=float) / full, 0.0, 1.0)
-    return alpha_min + (1.0 - alpha_min) * frac
-
-
-def _effective_coverage_threshold(support: np.ndarray, threshold: int) -> int:
-    """
-    Cap ``threshold`` by the survey's own point density.
-
-    A sparse survey (e.g. one real-data epoch matched onto a union reference
-    grid de-duplicated at a few metres) typically holds ~1 point per pixel, so
-    a fixed threshold of 3 would fade *every* populated pixel. The threshold is
-    capped at ``median(non-empty support) - 1`` so only pixels that are sparse
-    *relative to the survey* are flagged. Dense surveys (median >= threshold+1)
-    keep the requested threshold unchanged.
-    """
-    pos = np.asarray(support, dtype=float)
-    pos = pos[np.isfinite(pos) & (pos > 0)]
-    if pos.size == 0:
-        return int(threshold)
-    typical = int(np.floor(np.median(pos)))
-    return int(min(threshold, max(0, typical - 1)))
-
-
-def _coverage_legend_patch(style: str, threshold: int, hatch: str, hatch_color: str,
-                           alpha_min: float, cmap: str):
-    """Legend entry matching ``coverage_style`` (None for "none")."""
-    label_pts = f"\u2264{threshold} pts"
-    if style == "alpha":
-        return mpatches.Patch(facecolor=plt.get_cmap(cmap)(0.7), alpha=alpha_min,
-                              label="low point density (faded)")
-    if style == "hatch":
-        return mpatches.Patch(facecolor="none", edgecolor=hatch_color, hatch=hatch,
-                              label=f"{label_pts} (sparse)")
-    return None
 
 
 def _extract_theta_calc(selected_output) -> np.ndarray:
@@ -498,194 +406,6 @@ def _bin_stats_to_grid(
     return grid_vals, (xmin, xmax, ymin, ymax), counts
 
 
-def _plot_xy_panel(
-    ax: plt.Axes,
-    theta_layer_mean: np.ndarray,  # (n_points,) mean θ over layers, % vol.
-    utm_x: np.ndarray,             # (n_points,) UTM easting [m]
-    utm_y: np.ndarray,             # (n_points,) UTM northing [m]
-    theta_vmin: float = 0.0,
-    theta_vmax: float = 45.0,
-    cmap: str = THETA_CMAP,
-    title: str = "",
-    show_xlabel: bool = True,
-    show_ylabel: bool = True,
-    show_colorbar: bool = False,
-    cbar_ax: plt.Axes | None = None,
-    probe_utm_x: Sequence[float] | None = None,
-    probe_utm_y: Sequence[float] | None = None,
-    scatter_size: float = 60.0,
-    cbar_label: str = "θ (% vol.)",
-    render_mode: str = "scatter",
-    grid_resolution: int = 200,
-    interp_method: str = "mean",
-    pixel_size_m: float | None = None,
-    min_grid_res: int = 20,
-    max_grid_res: int = 500,
-    nodata_color: str = "white",
-    show_probes: bool = True,
-    probe_indices: Sequence[int] | None = None,
-    probe_marker: str = "v",
-    probe_size: float = 50.0,
-    probe_color: str = "black",
-    probe_label: str = "Probe",
-    show_coverage_hatch: bool = True,
-    coverage_count_threshold: int = 3,
-    coverage_hatch: str = "///",
-    coverage_hatch_color: str = "grey",
-    coverage_hatch_alpha: float = 0.6,
-    coverage_style: str = "alpha",
-    coverage_alpha_min: float = 0.35,
-) -> plt.cm.ScalarMappable:
-    """
-    Draw one XY plan-view panel on *ax*. Returns the ScalarMappable.
-
-    coverage_style : {"alpha", "hatch", "none"}, optional
-        How ``render_mode="imshow"`` flags pixels resting on few raw points
-        (only when ``show_coverage_hatch`` is True). ``"alpha"`` (default)
-        fades them: opacity goes from ``coverage_alpha_min`` (no point) to 1
-        at ``coverage_count_threshold + 1`` points. ``"hatch"`` is the
-        previous hatched overlay; ``"none"`` draws no marker.
-
-    render_mode : {"scatter", "imshow"}
-        "scatter" draws one square marker per measurement point -- exact
-        values, but gappy/blocky and, for a real dense-track survey (many
-        thousands of overlapping GPS-logged points), unreadable clutter.
-        "imshow" rasterises onto a regular pixel grid; how each pixel's
-        value is computed is controlled by ``interp_method``:
-
-        - ``"mean"`` (default), ``"min"``, ``"max"``, ``"median"``, ``"std"``,
-          ``"count"`` -- true per-pixel AGGREGATION of the raw points that
-          physically fall inside that pixel (see ``_bin_stats_to_grid``).
-          No smoothing, no guessing: a pixel with zero points inside it is
-          left as NaN and rendered in ``nodata_color`` -- exactly like an
-          uncovered cell in the XZ section. This is almost always what you
-          want for a real, sparse/path-shaped survey.
-        - ``"linear"``, ``"nearest"``, ``"cubic"`` -- smoothing
-          INTERPOLATION via ``scipy.interpolate.griddata`` (see
-          ``_interpolate_to_grid``): fills the whole convex hull, including
-          gaps between survey passes, by guessing values from neighbours.
-          Useful for a dense/synthetic grid; on a real sparse survey it
-          tends to smear thin tracks into a misleadingly continuous blob.
-    pixel_size_m : float or None, optional
-        Only used when ``render_mode="imshow"``. Physical pixel size [m];
-        when given, overrides ``grid_resolution`` so pixels are sized in
-        real-world meters instead of a fixed pixel count stretched over
-        the survey footprint. This is the key knob for the aggregation
-        methods above -- it sets how many raw points typically land in
-        each pixel.
-    nodata_color : str, optional
-        Fill colour for pixels with no data (aggregation methods only).
-        Defaults to white, matching the blank/uncovered look of the XZ
-        section.
-    show_probes, probe_indices : control which/whether probe markers are
-        drawn. ``probe_indices`` selects a subset of the probe_utm_x/y
-        arrays (e.g. to declutter a dense probe layout); None (default)
-        shows all of them.
-    show_coverage_hatch, coverage_count_threshold : optional, imshow only
-        The plan-view counterpart of the XZ section's coverage hatching.
-        Pixels with zero raw points already render in ``nodata_color``
-        (they carry no value at all); ``show_coverage_hatch=True`` (default)
-        additionally hatches pixels with *some* points but not more than
-        ``coverage_count_threshold`` (default 3) -- i.e. a value that's
-        technically defined but resting on very few raw measurements, the
-        same "poorly constrained" idea as the XZ ``coverage`` array, just
-        driven here by the per-pixel raw point count instead of a separate
-        coverage field. Applies to both aggregation (``interp_method`` in
-        ``_AGG_STATS``) and smoothing (``"linear"``/``"nearest"``/``"cubic"``)
-        rasters -- for the latter, counts are binned separately purely for
-        the hatch, since the smoothed raster itself has no such array.
-    """
-    if coverage_style not in _COVERAGE_STYLES:
-        raise ValueError(f"coverage_style must be one of {_COVERAGE_STYLES}, got {coverage_style!r}.")
-    norm     = plt.Normalize(vmin=theta_vmin, vmax=theta_vmax)
-    cmap_obj = plt.get_cmap(cmap).copy()
-
-    if render_mode == "imshow":
-        if interp_method in _AGG_STATS:
-            grid_values, extent, counts = _bin_stats_to_grid(
-                utm_x, utm_y, theta_layer_mean,
-                stat=interp_method, grid_resolution=grid_resolution,
-                pixel_size_m=pixel_size_m, min_grid_res=min_grid_res, max_grid_res=max_grid_res,
-            )
-            cmap_obj.set_bad(nodata_color, alpha=1.0)
-            plot_values = np.ma.masked_invalid(grid_values)
-        else:
-            grid_values, extent = _interpolate_to_grid(
-                utm_x, utm_y, theta_layer_mean,
-                grid_resolution=grid_resolution, interp_method=interp_method,
-                pixel_size_m=pixel_size_m, min_grid_res=min_grid_res, max_grid_res=max_grid_res,
-            )
-            plot_values = grid_values
-            # Smoothing interpolation hands back no point count of its own --
-            # bin the same raw points onto a grid of matching
-            # resolution/extent purely to get per-pixel counts for the hatch.
-            _, _, counts = _bin_stats_to_grid(
-                utm_x, utm_y, theta_layer_mean,
-                stat="count", grid_resolution=grid_resolution,
-                pixel_size_m=pixel_size_m, min_grid_res=min_grid_res, max_grid_res=max_grid_res,
-            )
-        sc = ax.imshow(
-            plot_values, extent=extent, origin="lower",
-            cmap=cmap_obj, norm=norm, aspect="auto", interpolation="nearest",
-        )
-        if show_coverage_hatch and coverage_style == "alpha":
-            support = counts
-            if interp_method not in _AGG_STATS and pixel_size_m:
-                # Interpolated raster: pixels are finer than the data, so raw
-                # per-pixel counts would only draw the survey lattice. Measure
-                # support as the number of raw points inside a pixel_size_m window.
-                from scipy.ndimage import uniform_filter
-                wy = max(1, int(round(pixel_size_m / ((extent[3] - extent[2]) / counts.shape[0]))))
-                wx = max(1, int(round(pixel_size_m / ((extent[1] - extent[0]) / counts.shape[1]))))
-                support = uniform_filter(counts.astype(float), size=(wy, wx), mode="constant") * (wy * wx)
-            _thr = _effective_coverage_threshold(support, coverage_count_threshold)
-            sc.set_alpha(_coverage_alpha(support, _thr, coverage_alpha_min))
-        elif show_coverage_hatch and coverage_style == "hatch":
-            _thr = _effective_coverage_threshold(counts, coverage_count_threshold)
-            sparse = (counts > 0) & (counts <= _thr)
-            _hatch_low_coverage_xy(
-                ax, sparse, extent,
-                hatch=coverage_hatch, edgecolor=coverage_hatch_color,
-                alpha=coverage_hatch_alpha,
-            )
-    elif render_mode == "scatter":
-        sc = ax.scatter(
-            utm_x, utm_y,
-            c=theta_layer_mean, cmap=cmap_obj, norm=norm,
-            s=scatter_size, marker="s", linewidths=0,
-        )
-    else:
-        raise ValueError(
-            f"render_mode must be 'scatter' or 'imshow', got {render_mode!r}."
-        )
-
-    if show_probes and probe_utm_x is not None and probe_utm_y is not None:
-        if probe_indices is not None:
-            _px = np.asarray(probe_utm_x)[list(probe_indices)]
-            _py = np.asarray(probe_utm_y)[list(probe_indices)]
-        else:
-            _px, _py = probe_utm_x, probe_utm_y
-        ax.scatter(_px, _py,
-                   marker=probe_marker, s=probe_size, color=probe_color,
-                   zorder=5, label=probe_label)
-
-    if show_xlabel:
-        ax.set_xlabel("UTM Easting (m)", fontsize=8)
-    if show_ylabel:
-        ax.set_ylabel("UTM Northing (m)", fontsize=8)
-
-    ax.set_title(title, fontsize=8, pad=3)
-    ax.tick_params(labelsize=7)
-    ax.set_aspect("equal", adjustable="box")
-
-    if show_colorbar and cbar_ax is not None:
-        cbar = plt.colorbar(sc, cax=cbar_ax, extend="both")
-        cbar.set_label(cbar_label, fontsize=8)
-        cbar.ax.tick_params(labelsize=7)
-
-    return sc
-
-
 # ---------------------------------------------------------------------------
 # Public: single-epoch XZ cross-section
 # ---------------------------------------------------------------------------
@@ -852,509 +572,13 @@ def plot_water_content_timelapse(
 # Public: single-epoch XY plan view (2-D mode)
 # ---------------------------------------------------------------------------
 
-def plot_water_content_xy(
-    theta_calc: np.ndarray,   # (n_points, n_layers) or (n_points,) % vol.
-    utm_x: np.ndarray,        # (n_points,) UTM easting [m]
-    utm_y: np.ndarray,        # (n_points,) UTM northing [m]
-    layer_index: int | None = None,
-    theta_vmin: float = 0.0,
-    theta_vmax: float = 45.0,
-    cmap: str = THETA_CMAP,
-    title: str = "Soil Water Content — Plan View (XY)",
-    output_path: str | None = None,
-    dpi: int = 150,
-    probe_utm_x: Sequence[float] | None = None,
-    probe_utm_y: Sequence[float] | None = None,
-    render_mode: str = "scatter",
-    grid_resolution: int = 200,
-    interp_method: str = "mean",
-    pixel_size_m: float | None = None,
-    bandwidth_m: float | None = None,
-    window_m: float | None = None,
-    min_grid_res: int = 20,
-    max_grid_res: int = 500,
-    show_probes: bool = True,
-    probe_indices: Sequence[int] | None = None,
-    probe_marker: str = "v",
-    probe_size: float = 50.0,
-    probe_color: str = "black",
-    show_coverage_hatch: bool = True,
-    coverage_count_threshold: int = 3,
-    coverage_hatch: str = "///",
-    coverage_hatch_color: str = "grey",
-    coverage_hatch_alpha: float = 0.6,
-    coverage_style: str = "alpha",
-    coverage_alpha_min: float = 0.35,
-) -> plt.Figure:
-    """
-    Plot a plan-view XY map of θ at a chosen layer or averaged over all
-    layers.
-
-    Parameters
-    ----------
-    theta_calc : ndarray, shape (n_points, n_layers) or (n_points,)
-        Volumetric water content in % vol.
-    utm_x, utm_y : ndarray, shape (n_points,)
-        Absolute UTM coordinates of each measurement point.
-    layer_index : int or None
-        If None (default), the map shows the depth-average over all layers.
-        Pass an integer (0-based) to show a single layer.
-    render_mode : {"scatter", "imshow"}
-        "scatter" (default) draws one square marker per measurement point.
-        "imshow" interpolates onto a regular grid for a smooth raster --
-        see ``pixel_size_m``/``grid_resolution``/``interp_method``.
-    pixel_size_m : float or None, optional
-        Only used when ``render_mode="imshow"``. Physical pixel size [m]
-        for the interpolated raster -- see ``_interpolate_to_grid``. If
-        None, resolved from ``bandwidth_m``/``window_m`` -- see those
-        below. Falls back to ``grid_resolution`` if none of the three is
-        given.
-    bandwidth_m : float or None, optional
-        Preferred convenience alternative to ``pixel_size_m``: the
-        Gaspari-Cohn localization radius 'c' (Step 2 LOCALIZED Waxman-Smits
-        calibration), either a fixed value or the one recommended by the
-        LOO-CV bandwidth sweep (``WS_LOCALIZED_BANDWIDTH`` in
-        run_pipeline.py). Used as-is for the pixel size when given (and
-        ``pixel_size_m`` is None) -- takes precedence over ``window_m``,
-        since it reflects the actual spatial scale the calibration
-        resolved, whether from a sweep or a fixed setting.
-    window_m : float or None, optional
-        Fallback alternative to ``pixel_size_m``/``bandwidth_m``: the
-        half-width [m] of the horizontal EM/TDR spatial-matching window
-        (same quantity used elsewhere in the pipeline). Only used when
-        neither ``pixel_size_m`` nor ``bandwidth_m`` is given, in which
-        case the pixel size defaults to ``2 * window_m`` -- the full
-        window width -- so an "imshow" raster never implies spatial
-        resolution finer than what the survey geometry actually supports.
-    show_probes, probe_indices, probe_marker, probe_size, probe_color :
-        Control which probe markers are drawn and how. ``probe_indices``
-        (None = all) selects a subset of ``probe_utm_x``/``probe_utm_y``.
-    show_coverage_hatch, coverage_count_threshold : optional, imshow only
-        Flag pixels that hold a value but rest on very few raw points --
-        see ``_plot_xy_panel`` for details. Only applies when
-        ``render_mode="imshow"``; no-op for ``"scatter"``.
-    coverage_style, coverage_alpha_min : optional, imshow only
-        ``"alpha"`` (default) fades sparse pixels instead of hatching them;
-        ``"hatch"`` restores the hatched overlay; ``"none"`` draws no marker.
-    """
-    if pixel_size_m is None:
-        if bandwidth_m is not None:
-            pixel_size_m = float(bandwidth_m)
-        elif window_m is not None:
-            pixel_size_m = 2.0 * float(window_m)
-    if theta_calc.ndim == 2:
-        if layer_index is not None:
-            theta_map = theta_calc[:, layer_index]
-            layer_str = f"Layer {layer_index}"
-        else:
-            theta_map = theta_calc.mean(axis=1)
-            layer_str = "mean over layers"
-    else:
-        theta_map = theta_calc
-        layer_str = ""
-
-    fig, ax = plt.subplots(figsize=(7, 6))
-    fig.subplots_adjust(right=0.85)
-    cbar_ax = fig.add_axes([0.87, 0.15, 0.025, 0.70])
-
-    _plot_xy_panel(
-        ax=ax, theta_layer_mean=theta_map,
-        utm_x=utm_x, utm_y=utm_y,
-        theta_vmin=theta_vmin, theta_vmax=theta_vmax,
-        cmap=cmap,
-        title=f"{title}\n({layer_str})" if layer_str else title,
-        show_colorbar=True, cbar_ax=cbar_ax,
-        probe_utm_x=probe_utm_x, probe_utm_y=probe_utm_y,
-        render_mode=render_mode, grid_resolution=grid_resolution,
-        interp_method=interp_method, pixel_size_m=pixel_size_m,
-        min_grid_res=min_grid_res, max_grid_res=max_grid_res,
-        show_probes=show_probes,
-        probe_indices=probe_indices, probe_marker=probe_marker,
-        probe_size=probe_size, probe_color=probe_color,
-        show_coverage_hatch=show_coverage_hatch,
-        coverage_count_threshold=coverage_count_threshold,
-        coverage_hatch=coverage_hatch, coverage_hatch_color=coverage_hatch_color,
-        coverage_hatch_alpha=coverage_hatch_alpha,
-        coverage_style=coverage_style, coverage_alpha_min=coverage_alpha_min,
-    )
-    # NOTE: pixel_size_m above is already fully resolved (pixel_size_m >
-    # bandwidth_m > 2*window_m), so _plot_xy_panel only needs that one value.
-
-    legend_elements = []
-    if render_mode == "imshow" and show_coverage_hatch:
-        _patch = _coverage_legend_patch(coverage_style, coverage_count_threshold, coverage_hatch,
-                                        coverage_hatch_color, coverage_alpha_min, cmap)
-        if _patch is not None:
-            legend_elements.append(_patch)
-    if probe_utm_x is not None and show_probes:
-        legend_elements.append(
-            plt.Line2D([0], [0], marker=probe_marker, color="w",
-                       markerfacecolor=probe_color, markersize=6, label="Probe")
-        )
-    if legend_elements:
-        ax.legend(handles=legend_elements, fontsize=7, loc="upper right", framealpha=0.85)
-
-    if output_path:
-        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-        fig.savefig(output_path, dpi=dpi, bbox_inches="tight")
-        plt.close(fig)
-        print(f"[PLOT] Saved XY plan view: {output_path}")
-    return fig
-
-
 # ---------------------------------------------------------------------------
 # Public: time-lapse XY grid
 # ---------------------------------------------------------------------------
 
-def plot_water_content_xy_timelapse(
-    theta_calc: np.ndarray,   # (n_time, n_points, n_layers) or (n_time, n_points)
-    utm_x: np.ndarray,        # (n_points,)
-    utm_y: np.ndarray,        # (n_points,)
-    survey_labels: Sequence[str] | None = None,
-    layer_index: int | None = None,
-    theta_vmin: float = 0.0,
-    theta_vmax: float = 45.0,
-    cmap: str = THETA_CMAP,
-    n_cols: int | None = None,
-    output_dir: str = ".",
-    scenario_name: str = "scenario",
-    dpi: int = 150,
-    probe_utm_x: Sequence[float] | None = None,
-    probe_utm_y: Sequence[float] | None = None,
-    render_mode: str = "scatter",
-    grid_resolution: int = 200,
-    interp_method: str = "mean",
-    pixel_size_m: float | None = None,
-    bandwidth_m: float | None = None,
-    window_m: float | None = None,
-    min_grid_res: int = 20,
-    max_grid_res: int = 500,
-    show_probes: bool = True,
-    probe_indices: Sequence[int] | None = None,
-    probe_marker: str = "v",
-    probe_size: float = 50.0,
-    probe_color: str = "black",
-    filename_suffix: str = "",
-    show_coverage_hatch: bool = True,
-    coverage_count_threshold: int = 3,
-    coverage_hatch: str = "///",
-    coverage_hatch_color: str = "grey",
-    coverage_hatch_alpha: float = 0.6,
-    coverage_style: str = "alpha",
-    coverage_alpha_min: float = 0.35,
-) -> plt.Figure:
-    """
-    Grid of XY plan-view panels, one per survey time step (2-D mode).
-
-    render_mode : {"scatter", "imshow"} -- see ``plot_water_content_xy``.
-    pixel_size_m, bandwidth_m, window_m : see ``plot_water_content_xy`` --
-        only used when ``render_mode="imshow"``. Resolution order:
-        ``pixel_size_m`` > ``bandwidth_m`` > ``2 * window_m``.
-    show_probes, probe_indices, probe_marker, probe_size, probe_color :
-        Control which probe markers are drawn (on the first panel only,
-        as before) and how.
-    show_coverage_hatch, coverage_count_threshold : optional, imshow only
-        Hatch pixels that hold a value but rest on very few raw points, on
-        every panel -- see ``_plot_xy_panel`` for details.
-    """
-    if pixel_size_m is None:
-        if bandwidth_m is not None:
-            pixel_size_m = float(bandwidth_m)
-        elif window_m is not None:
-            pixel_size_m = 2.0 * float(window_m)
-    if theta_calc.ndim == 3:
-        if layer_index is not None:
-            theta_maps = theta_calc[:, :, layer_index]
-            layer_str  = f"Layer {layer_index}"
-        else:
-            theta_maps = theta_calc.mean(axis=2)
-            layer_str  = "mean over layers"
-    else:
-        theta_maps = theta_calc
-        layer_str  = ""
-
-    n_time = theta_maps.shape[0]
-    if survey_labels is None:
-        survey_labels = [f"t = {i}" for i in range(n_time)]
-
-    if n_cols is None:      # auto: <= 4 epochs in one row, else two rows (7 epochs -> 4 x 2), at most 5 columns
-        n_cols = n_time if n_time <= 4 else min(5, int(np.ceil(n_time / 2)))
-    n_rows = int(np.ceil(n_time / n_cols))
-    # Compact figure: every panel shares the x and y axes (same extent, ticks and labels only on the outer
-    # panels), the panels are packed tightly (constrained layout) and ONE small colorbar serves all of them.
-    x_span = float(np.ptp(utm_x)) or 1.0
-    y_span = float(np.ptp(utm_y)) or 1.0
-    panel_w = 3.1                                                  # usable width of one panel [in] (colorbar excluded)
-    panel_h = float(np.clip(panel_w * y_span / x_span, 1.2, 4.5)) + 0.45   # equal aspect: height follows the data (+ title / ticks)
-    fig = plt.figure(figsize=(panel_w * n_cols + 1.0, panel_h * n_rows + 0.5), layout="constrained")
-    fig.get_layout_engine().set(w_pad=0.02, h_pad=0.02, wspace=0.01, hspace=0.02)
-    gs = fig.add_gridspec(n_rows, n_cols)
-    axes_list, sc_ref, ax0 = [], None, None
-
-    for t in range(n_time):
-        row, col = divmod(t, n_cols)
-        ax = fig.add_subplot(gs[row, col], sharex=ax0, sharey=ax0)
-        ax0 = ax0 or ax
-        axes_list.append(ax)
-        show_y = (col == 0)
-        show_x = (row == n_rows - 1) or (t >= n_time - n_cols)
-
-        sc = _plot_xy_panel(
-            ax=ax, theta_layer_mean=theta_maps[t],
-            utm_x=utm_x, utm_y=utm_y,
-            theta_vmin=theta_vmin, theta_vmax=theta_vmax,
-            cmap=cmap,
-            title=f"{survey_labels[t]}" + (f" ({layer_str})" if layer_str else ""),
-            show_xlabel=show_x, show_ylabel=show_y,
-            probe_utm_x=probe_utm_x if t == 0 else None,
-            probe_utm_y=probe_utm_y if t == 0 else None,
-            render_mode=render_mode, grid_resolution=grid_resolution,
-            interp_method=interp_method, pixel_size_m=pixel_size_m,
-            min_grid_res=min_grid_res, max_grid_res=max_grid_res,
-            show_probes=show_probes,
-            probe_indices=probe_indices, probe_marker=probe_marker,
-            probe_size=probe_size, probe_color=probe_color,
-            show_coverage_hatch=show_coverage_hatch,
-            coverage_count_threshold=coverage_count_threshold,
-            coverage_hatch=coverage_hatch, coverage_hatch_color=coverage_hatch_color,
-            coverage_hatch_alpha=coverage_hatch_alpha,
-            coverage_style=coverage_style, coverage_alpha_min=coverage_alpha_min,
-        )
-        ax.xaxis.set_major_locator(plt.MaxNLocator(3))      # few ticks: labels of neighbouring panels do not overlap
-        if not show_x:
-            ax.tick_params(labelbottom=False)
-        if not show_y:
-            ax.tick_params(labelleft=False)
-        sc_ref = sc
-
-    if sc_ref is not None:
-        cbar = fig.colorbar(sc_ref, ax=axes_list, shrink=0.55, aspect=22, fraction=0.04, pad=0.015, extend="both")
-        cbar.set_label("θ (% vol.)", fontsize=8)
-        cbar.ax.tick_params(labelsize=7)
-
-    legend_elements = []
-    if render_mode == "imshow" and show_coverage_hatch:
-        _patch = _coverage_legend_patch(coverage_style, coverage_count_threshold, coverage_hatch,
-                                        coverage_hatch_color, coverage_alpha_min, cmap)
-        if _patch is not None:
-            legend_elements.append(_patch)
-    if probe_utm_x is not None and show_probes:
-        legend_elements.append(
-            plt.Line2D([0], [0], marker=probe_marker, color="w",
-                       markerfacecolor=probe_color, markersize=6, label="Probe")
-        )
-    if legend_elements:
-        axes_list[0].legend(handles=legend_elements, loc="upper left", fontsize=6, framealpha=0.85,
-                            borderpad=0.3, handletextpad=0.3)
-
-    fig.suptitle(f"Soil Water Content (XY Plan View) — scenario: {scenario_name}", fontsize=10)
-
-    os.makedirs(output_dir, exist_ok=True)
-    out_path = os.path.join(output_dir, f"water_content_xy_{scenario_name}{filename_suffix}.png")
-    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
-    plt.close(fig)
-    print(f"[PLOT] Saved XY timelapse: {out_path}")
-    return fig
-
-
 # ---------------------------------------------------------------------------
 # Public: single-epoch XY mean / min / max (+coverage) binned-stats figure
 # ---------------------------------------------------------------------------
-
-def _xy_masks(theta, n_points: int) -> list[np.ndarray]:
-    """Per-survey boolean masks (which points hold a value) of a theta array shaped
-    (n_time, n_pts, n_layers), (n_pts, n_layers), (n_time, n_pts) or (n_pts,)."""
-    th = np.asarray(theta, dtype=float)
-    if th.ndim == 3:
-        return [np.isfinite(th[t]).any(axis=-1) for t in range(th.shape[0])]
-    if th.ndim == 2 and th.shape[0] != n_points and th.shape[1] == n_points:
-        return [np.isfinite(th[t]) for t in range(th.shape[0])]
-    return [np.isfinite(th).reshape(n_points, -1).any(axis=-1)]
-
-
-def _write_xy_binned(theta, utm_x, utm_y, *, timelapse, survey_labels, vmin, vmax, output_dir,
-                     scenario_name, probe_utm_x, probe_utm_y, window_m, title) -> str:
-    """The one XY plan-view figure of a run: ``water_content_xy_<scenario>_imshow_binned.png``,
-    pixel = mean of the points inside it (no interpolation), pixel size automatic
-    (``plots.layer_grids.auto_pixel_size``). Returns the path."""
-    from plots.layer_grids import auto_pixel_size      # lazy: layer_grids imports this module
-    pixel = auto_pixel_size(utm_x, utm_y, _xy_masks(theta, len(utm_x)), window_m)
-    print(f"[PLOT] XY binned map: automatic pixel size {pixel:g} m")
-    theta = np.asarray(theta, dtype=float)
-    path = os.path.join(output_dir, f"water_content_xy_{scenario_name}_imshow_binned.png")
-    if timelapse and theta.ndim == 3:
-        plot_water_content_xy_timelapse(
-            theta_calc=theta, utm_x=utm_x, utm_y=utm_y, survey_labels=survey_labels,
-            theta_vmin=vmin, theta_vmax=vmax, output_dir=output_dir, scenario_name=scenario_name,
-            probe_utm_x=probe_utm_x, probe_utm_y=probe_utm_y, render_mode="imshow",
-            interp_method="mean", pixel_size_m=pixel, min_grid_res=4,
-            filename_suffix="_imshow_binned")
-    else:
-        plot_water_content_xy(
-            theta_calc=theta[0] if theta.ndim == 3 else theta, utm_x=utm_x, utm_y=utm_y,
-            theta_vmin=vmin, theta_vmax=vmax, title=title, output_path=path,
-            probe_utm_x=probe_utm_x, probe_utm_y=probe_utm_y, render_mode="imshow",
-            interp_method="mean", pixel_size_m=pixel, min_grid_res=4)
-    return path
-
-
-def plot_water_content_xy_stats(
-    theta_calc: np.ndarray,   # (n_points, n_layers) or (n_points,) % vol.
-    utm_x: np.ndarray,
-    utm_y: np.ndarray,
-    layer_index: int | None = None,
-    theta_vmin: float = 0.0,
-    theta_vmax: float = 45.0,
-    cmap: str = THETA_CMAP,
-    title: str = "Soil Water Content — Plan View (XY)",
-    output_path: str | None = None,
-    dpi: int = 150,
-    probe_utm_x: Sequence[float] | None = None,
-    probe_utm_y: Sequence[float] | None = None,
-    pixel_size_m: float | None = None,
-    bandwidth_m: float | None = None,
-    window_m: float | None = None,
-    grid_resolution: int = 200,
-    min_grid_res: int = 20,
-    max_grid_res: int = 500,
-    stats: Sequence[str] = ("mean", "min", "max"),
-    show_count: bool = True,
-    count_cmap: str = "Greys",
-    nodata_color: str = "white",
-    show_probes: bool = True,
-    probe_indices: Sequence[int] | None = None,
-) -> plt.Figure:
-    """
-    Plan-view (XY) figure with one panel per per-pixel statistic (default
-    mean / min / max), plus an optional coverage/count panel -- the
-    dedicated "how much data actually falls in each pixel, and what does
-    it look like" view for a real (thin, overlapping-track) survey, where
-    a single ``render_mode="scatter"`` plot is just too many points to
-    read and ``render_mode="imshow", interp_method="linear"`` smears the
-    tracks into a misleading continuous blob.
-
-    Each stats panel bins the raw (utm_x, utm_y, θ) points into the SAME
-    regular pixel grid (size set by ``pixel_size_m``/``bandwidth_m``/
-    ``window_m``/``grid_resolution``, same precedence as
-    ``plot_water_content_xy``) and aggregates whatever lands in each pixel
-    -- no interpolation. A pixel with zero points is left blank
-    (``nodata_color``), same convention as the XZ section's uncovered
-    cells. See ``_bin_stats_to_grid`` for the aggregation itself.
-
-    Parameters
-    ----------
-    stats : sequence of {"mean", "min", "max", "median", "std"}
-        Which statistics to show, left-to-right, each its own panel,
-        sharing one colorbar/color scale (``theta_vmin``/``theta_vmax``).
-    show_count : bool, optional
-        If True (default), append one more panel showing the raw point
-        count per pixel (its own greyscale colour scale/colorbar,
-        ``count_cmap``) -- explains at a glance why a given pixel in the
-        stats panels is blank (0 points) vs. based on only 1-2 points
-        (noisy) vs. many (reliable).
-    pixel_size_m, bandwidth_m, window_m : see ``plot_water_content_xy`` for
-        the resolution order (``pixel_size_m`` > ``bandwidth_m`` >
-        ``2 * window_m``) and rationale.
-    """
-    if pixel_size_m is None:
-        if bandwidth_m is not None:
-            pixel_size_m = float(bandwidth_m)
-        elif window_m is not None:
-            pixel_size_m = 2.0 * float(window_m)
-
-    if theta_calc.ndim == 2:
-        if layer_index is not None:
-            theta_map = theta_calc[:, layer_index]
-            layer_str = f"Layer {layer_index}"
-        else:
-            theta_map = theta_calc.mean(axis=1)
-            layer_str = "mean over layers"
-    else:
-        theta_map = theta_calc
-        layer_str = ""
-
-    n_panels = len(stats) + (1 if show_count else 0)
-    fig_w = 5.0 * n_panels + 1.0
-    fig = plt.figure(figsize=(fig_w, 5.5))
-
-    # Column layout: [stat panel]*len(stats), theta colorbar, then --
-    # only if show_count -- [count panel, count colorbar].
-    width_ratios = [1.0] * len(stats) + [0.045]
-    if show_count:
-        width_ratios += [1.0, 0.045]
-    gs = fig.add_gridspec(
-        1, len(width_ratios),
-        width_ratios=width_ratios,
-        wspace=0.30, left=0.06, right=0.94, top=0.86, bottom=0.12,
-    )
-
-    theta_cmap_obj = plt.get_cmap(cmap).copy()
-    theta_cmap_obj.set_bad(nodata_color, alpha=1.0)
-    theta_norm = plt.Normalize(vmin=theta_vmin, vmax=theta_vmax)
-
-    sc_ref = None
-    for i, stat in enumerate(stats):
-        ax = fig.add_subplot(gs[0, i])
-        sc = _plot_xy_panel(
-            ax=ax, theta_layer_mean=theta_map,
-            utm_x=utm_x, utm_y=utm_y,
-            theta_vmin=theta_vmin, theta_vmax=theta_vmax,
-            cmap=cmap, title=stat.capitalize(),
-            show_xlabel=True, show_ylabel=(i == 0),
-            render_mode="imshow", interp_method=stat,
-            pixel_size_m=pixel_size_m, grid_resolution=grid_resolution,
-            min_grid_res=min_grid_res, max_grid_res=max_grid_res,
-            nodata_color=nodata_color,
-            probe_utm_x=probe_utm_x if i == 0 else None,
-            probe_utm_y=probe_utm_y if i == 0 else None,
-            show_probes=show_probes, probe_indices=probe_indices,
-        )
-        sc_ref = sc
-
-    theta_cbar_ax = fig.add_subplot(gs[0, len(stats)])
-    if sc_ref is not None:
-        cbar = fig.colorbar(sc_ref, cax=theta_cbar_ax)
-        cbar.set_label("θ (% vol.)", fontsize=9)
-        cbar.ax.tick_params(labelsize=8)
-
-    if show_count:
-        _, extent, counts = _bin_stats_to_grid(
-            utm_x, utm_y, theta_map, stat="count",
-            pixel_size_m=pixel_size_m, grid_resolution=grid_resolution,
-            min_grid_res=min_grid_res, max_grid_res=max_grid_res,
-        )
-        counts_masked = np.ma.masked_equal(counts, 0)
-        count_cmap_obj = plt.get_cmap(count_cmap).copy()
-        count_cmap_obj.set_bad(nodata_color, alpha=1.0)
-
-        ax_cnt = fig.add_subplot(gs[0, len(stats) + 1])
-        cnt_img = ax_cnt.imshow(
-            counts_masked, extent=extent, origin="lower",
-            cmap=count_cmap_obj, aspect="auto", interpolation="nearest",
-        )
-        ax_cnt.set_title("Point count / pixel", fontsize=8, pad=3)
-        ax_cnt.set_xlabel("UTM Easting (m)", fontsize=8)
-        ax_cnt.tick_params(labelsize=7)
-        ax_cnt.set_aspect("equal", adjustable="box")
-
-        cnt_cbar_ax = fig.add_subplot(gs[0, len(stats) + 2])
-        cnt_cbar = fig.colorbar(cnt_img, cax=cnt_cbar_ax)
-        cnt_cbar.set_label("points", fontsize=9)
-        cnt_cbar.ax.tick_params(labelsize=8)
-
-    pix_str = f" — pixel {pixel_size_m:.2g} m" if pixel_size_m else ""
-    fig.suptitle(
-        f"{title}\n({layer_str}{pix_str})" if layer_str else f"{title}{pix_str}",
-        fontsize=11, y=0.97,
-    )
-
-    if output_path:
-        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-        fig.savefig(output_path, dpi=dpi, bbox_inches="tight")
-        plt.close(fig)
-        print(f"[PLOT] Saved XY stats (mean/min/max) map: {output_path}")
-    return fig
-
 
 # ---------------------------------------------------------------------------
 # Public: paired θ / CV XZ panels per time step (uncertainty figure)
@@ -1548,9 +772,9 @@ def plot_from_pipeline(
         (default, unchanged) draws one square per measurement point;
         "imshow" interpolates onto a smooth raster.
 
-    XZ figures are always produced (cross-section view).
-    XY figures are produced when ``utm_x`` and ``utm_y`` are supplied
-    (i.e. in 2-D mode).
+    Only XZ figures are produced (cross-section view). The XY arguments
+    (``utm_x``, ``utm_y``, ``probe_utm_*``, ``xy_*``) are ignored: the 2-D
+    plan-view maps are drawn by ``unified_maps.py``.
 
     Parameters
     ----------
@@ -1628,29 +852,6 @@ def plot_from_pipeline(
         vmax = float(theta_vmax)
         vmin = 0.0 if theta_vmin is None else float(theta_vmin)
 
-    has_utm = (utm_x is not None and utm_y is not None)
-
-    # Resolve probe UTM coords for XY marker overlay. Prefer the explicit
-    # probe_utm_x/probe_utm_y (true absolute UTM). Only if the caller didn't
-    # supply those do we fall back to treating probe_x_coords/probe_y_coords
-    # as UTM -- which is ONLY correct when the caller guarantees those are
-    # actually UTM values (not the local-frame values used for the XZ plot).
-    _probe_utm_x: list[float] | None = None
-    _probe_utm_y: list[float] | None = None
-    if has_utm and probe_utm_x is not None and probe_utm_y is not None:
-        _probe_utm_x = list(probe_utm_x)
-        _probe_utm_y = list(probe_utm_y)
-    elif has_utm and probe_y_coords is not None:
-        has_real_y = any(y != 0.0 for y in probe_y_coords)
-        if has_real_y:
-            print("[plot_from_pipeline][WARN] probe_utm_x/probe_utm_y not "
-                  "supplied; falling back to probe_x_coords/probe_y_coords "
-                  "for XY plan-view probe markers. This is only correct if "
-                  "those are already absolute UTM values, not the local "
-                  "transect frame -- pass probe_utm_x/probe_utm_y explicitly "
-                  "to avoid mislocated markers.")
-            _probe_utm_x = list(probe_x_coords)
-            _probe_utm_y = list(probe_y_coords)
 
     # -----------------------------------------------------------------------
     # XZ plots (always)
@@ -1698,17 +899,6 @@ def plot_from_pipeline(
             output_dir=output_dir, scenario_name=scenario_name,
         )
 
-    # -----------------------------------------------------------------------
-    # XY plots (only when UTM coords are available — 2-D mode)
-    # -----------------------------------------------------------------------
-    if has_utm:
-        # Only the binned-pixel imshow map is drawn (no scatter, no interpolation);
-        # xy_render_mode / xy_imshow_extra / bandwidth_m are kept for API compatibility.
-        _write_xy_binned(
-            theta_calc, utm_x, utm_y, timelapse=timelapse, survey_labels=survey_labels,
-            vmin=vmin, vmax=vmax, output_dir=output_dir, scenario_name=scenario_name,
-            probe_utm_x=_probe_utm_x, probe_utm_y=_probe_utm_y, window_m=window_m,
-            title=f"Soil Water Content (XY, binned mean) — {scenario_name}")
 
 
 # ---------------------------------------------------------------------------
@@ -1802,24 +992,6 @@ def plot_truth_from_pipeline(
     elif theta_vmin is None:
         theta_vmin = 0.0
 
-    has_utm = (utm_x is not None and utm_y is not None)
-
-    _probe_utm_x: list[float] | None = None
-    _probe_utm_y: list[float] | None = None
-    if has_utm and probe_utm_x is not None and probe_utm_y is not None:
-        _probe_utm_x = list(probe_utm_x)
-        _probe_utm_y = list(probe_utm_y)
-    elif has_utm and probe_y_coords is not None:
-        has_real_y = any(y != 0.0 for y in probe_y_coords)
-        if has_real_y:
-            print("[plot_truth_from_pipeline][WARN] probe_utm_x/probe_utm_y "
-                  "not supplied; falling back to probe_x_coords/probe_y_coords "
-                  "for XY plan-view probe markers. This is only correct if "
-                  "those are already absolute UTM values, not the local "
-                  "transect frame -- pass probe_utm_x/probe_utm_y explicitly "
-                  "to avoid mislocated markers.")
-            _probe_utm_x = list(probe_x_coords)
-            _probe_utm_y = list(probe_y_coords)
 
     truth_scenario_name = f"{scenario_name}_truth"
 
@@ -1849,16 +1021,6 @@ def plot_truth_from_pipeline(
             output_path=os.path.join(output_dir, f"water_content_xz_{truth_scenario_name}.png"),
         )
 
-    # -----------------------------------------------------------------------
-    # XY plots (only when UTM coords are available — 2-D mode)
-    # -----------------------------------------------------------------------
-    if has_utm:
-        _write_xy_binned(
-            theta_true_pct, utm_x, utm_y, timelapse=timelapse, survey_labels=survey_labels,
-            vmin=theta_vmin, vmax=theta_vmax, output_dir=output_dir,
-            scenario_name=truth_scenario_name, probe_utm_x=_probe_utm_x,
-            probe_utm_y=_probe_utm_y, window_m=window_m,
-            title=f"Soil Water Content (XY, binned mean) — Ground Truth — {scenario_name}")
 
 
 # ---------------------------------------------------------------------------
@@ -2120,139 +1282,6 @@ def plot_water_content_pct_diff_timelapse(
 # Public: XY plan-view counterpart of the %-difference plot (2-D mode only)
 # ---------------------------------------------------------------------------
 
-def plot_water_content_pct_diff_xy(
-    theta_calc: np.ndarray,   # (n_points, n_layers) or (n_points,), same units as theta_true
-    theta_true: np.ndarray,   # (n_points, n_layers) or (n_points,)
-    utm_x: np.ndarray,
-    utm_y: np.ndarray,
-    diff_vmax: float | None = None,
-    cmap: str = "RdBu_r",
-    title: str = "Water Content % Difference — Plan View (XY)",
-    output_path: str | None = None,
-    dpi: int = 150,
-    probe_utm_x: Sequence[float] | None = None,
-    probe_utm_y: Sequence[float] | None = None,
-) -> plt.Figure:
-    """
-    Plan-view (XY) counterpart of ``plot_water_content_pct_diff``: signed
-    % difference between calculated and true water content, averaged over
-    layers when 2-D (n_points, n_layers) arrays are given, plotted at each
-    point's UTM location. Only meaningful in 2-D mode where ``utm_x``/
-    ``utm_y`` are available.
-    """
-    pct_diff = _compute_pct_diff(theta_calc, theta_true)
-    diff_map = pct_diff.mean(axis=1) if pct_diff.ndim == 2 else pct_diff
-
-    if diff_vmax is None:
-        finite = diff_map[np.isfinite(diff_map)]
-        diff_vmax = float(np.nanpercentile(np.abs(finite), 98)) if finite.size else 25.0
-        diff_vmax = max(5.0, np.ceil(diff_vmax / 5) * 5)
-
-    fig, ax = plt.subplots(figsize=(7, 6))
-    fig.subplots_adjust(right=0.85)
-    cbar_ax = fig.add_axes([0.87, 0.15, 0.025, 0.70])
-
-    _plot_xy_panel(
-        ax=ax, theta_layer_mean=diff_map,
-        utm_x=utm_x, utm_y=utm_y,
-        theta_vmin=-diff_vmax, theta_vmax=diff_vmax,
-        cmap=cmap, title=title,
-        show_colorbar=True, cbar_ax=cbar_ax,
-        cbar_label="Δθ vs. truth (%)",
-        probe_utm_x=probe_utm_x, probe_utm_y=probe_utm_y,
-    )
-
-    if probe_utm_x is not None:
-        ax.legend(fontsize=7, loc="upper right")
-
-    if output_path:
-        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-        fig.savefig(output_path, dpi=dpi, bbox_inches="tight")
-        plt.close(fig)
-        print(f"[PLOT] Saved XY %-difference plan view: {output_path}")
-    return fig
-
-
-def plot_water_content_pct_diff_xy_timelapse(
-    theta_calc: np.ndarray,   # (n_time, n_points, n_layers) or (n_time, n_points)
-    theta_true: np.ndarray,   # same shape as theta_calc
-    utm_x: np.ndarray,
-    utm_y: np.ndarray,
-    survey_labels: Sequence[str] | None = None,
-    diff_vmax: float | None = None,
-    cmap: str = "RdBu_r",
-    n_cols: int = 2,
-    output_dir: str = ".",
-    scenario_name: str = "scenario",
-    dpi: int = 150,
-    probe_utm_x: Sequence[float] | None = None,
-    probe_utm_y: Sequence[float] | None = None,
-) -> plt.Figure:
-    """Grid of XY %-difference plan-view panels, one per survey time step."""
-    pct_diff_all = _compute_pct_diff(theta_calc, theta_true)
-    diff_maps = pct_diff_all.mean(axis=2) if pct_diff_all.ndim == 3 else pct_diff_all
-
-    n_time = diff_maps.shape[0]
-    if survey_labels is None:
-        survey_labels = [f"t = {i}" for i in range(n_time)]
-
-    if diff_vmax is None:
-        finite = diff_maps[np.isfinite(diff_maps)]
-        diff_vmax = float(np.nanpercentile(np.abs(finite), 98)) if finite.size else 25.0
-        diff_vmax = max(5.0, np.ceil(diff_vmax / 5) * 5)
-
-    n_rows = int(np.ceil(n_time / n_cols))
-    fig_w  = 5.5 * n_cols + 1.0
-    fig_h  = 5.0 * n_rows
-    fig    = plt.figure(figsize=(fig_w, fig_h))
-
-    gs = fig.add_gridspec(
-        n_rows, n_cols + 1,
-        width_ratios=[1.0] * n_cols + [0.04],
-        hspace=0.40, wspace=0.25,
-        left=0.08, right=0.96, top=0.91, bottom=0.06,
-    )
-    cbar_ax = fig.add_subplot(gs[:, -1])
-    sc_ref  = None
-
-    for t in range(n_time):
-        row, col = divmod(t, n_cols)
-        ax = fig.add_subplot(gs[row, col])
-        show_y = (col == 0)
-        show_x = (row == n_rows - 1) or (t >= n_time - n_cols)
-
-        sc = _plot_xy_panel(
-            ax=ax, theta_layer_mean=diff_maps[t],
-            utm_x=utm_x, utm_y=utm_y,
-            theta_vmin=-diff_vmax, theta_vmax=diff_vmax,
-            cmap=cmap,
-            title=f"{survey_labels[t]}",
-            show_xlabel=show_x, show_ylabel=show_y,
-            probe_utm_x=probe_utm_x if t == 0 else None,
-            probe_utm_y=probe_utm_y if t == 0 else None,
-        )
-        sc_ref = sc
-
-    for t in range(n_time, n_rows * n_cols):
-        row, col = divmod(t, n_cols)
-        fig.add_subplot(gs[row, col]).set_visible(False)
-
-    if sc_ref is not None:
-        cbar = fig.colorbar(sc_ref, cax=cbar_ax)
-        cbar.set_label("Δθ vs. truth (%)", fontsize=9)
-        cbar.ax.tick_params(labelsize=8)
-
-    fig.suptitle(f"Water Content % Difference (XY Plan View) — scenario: {scenario_name}",
-                 fontsize=11, y=0.97)
-
-    os.makedirs(output_dir, exist_ok=True)
-    out_path = os.path.join(output_dir, f"water_content_xy_{scenario_name}_pctdiff.png")
-    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
-    plt.close(fig)
-    print(f"[PLOT] Saved XY %-difference timelapse: {out_path}")
-    return fig
-
-
 # ---------------------------------------------------------------------------
 # Public: % difference between plot_from_pipeline and plot_truth_from_pipeline
 # ---------------------------------------------------------------------------
@@ -2317,22 +1346,6 @@ def plot_pct_diff_from_pipeline(
         )
         return None
 
-    has_utm = (utm_x is not None and utm_y is not None)
-    _probe_utm_x: list[float] | None = None
-    _probe_utm_y: list[float] | None = None
-    if has_utm and probe_utm_x is not None and probe_utm_y is not None:
-        _probe_utm_x = list(probe_utm_x)
-        _probe_utm_y = list(probe_utm_y)
-    elif has_utm and probe_y_coords is not None:
-        if any(y != 0.0 for y in probe_y_coords):
-            print("[plot_pct_diff_from_pipeline][WARN] probe_utm_x/probe_utm_y not "
-                  "supplied; falling back to probe_x_coords/probe_y_coords for XY "
-                  "plan-view probe markers. This is only correct if those are "
-                  "already absolute UTM values, not the local transect frame -- "
-                  "pass probe_utm_x/probe_utm_y explicitly to avoid mislocated "
-                  "markers.")
-            _probe_utm_x = list(probe_x_coords) if probe_x_coords else None
-            _probe_utm_y = list(probe_y_coords)
 
     # -----------------------------------------------------------------------
     # XZ plot (always)
@@ -2359,32 +1372,6 @@ def plot_pct_diff_from_pipeline(
             output_path=output_path,
         )
 
-    # -----------------------------------------------------------------------
-    # XY plot (only when UTM coords are available — 2-D mode)
-    # -----------------------------------------------------------------------
-    if has_utm:
-        if timelapse and theta_calc.ndim == 3:
-            plot_water_content_pct_diff_xy_timelapse(
-                theta_calc=theta_calc, theta_true=theta_true,
-                utm_x=utm_x, utm_y=utm_y,
-                survey_labels=survey_labels,
-                diff_vmax=diff_vmax,
-                output_dir=output_dir, scenario_name=scenario_name,
-                probe_utm_x=_probe_utm_x, probe_utm_y=_probe_utm_y,
-            )
-        else:
-            tc = theta_calc[0] if theta_calc.ndim == 3 else theta_calc
-            tt = theta_true[0] if theta_true.ndim == 3 else theta_true
-            plot_water_content_pct_diff_xy(
-                theta_calc=tc, theta_true=tt,
-                utm_x=utm_x, utm_y=utm_y,
-                diff_vmax=diff_vmax,
-                title=f"Water Content % Difference (XY) — {scenario_name}",
-                output_path=os.path.join(
-                    output_dir, f"water_content_xy_{scenario_name}_pctdiff.png"
-                ),
-                probe_utm_x=_probe_utm_x, probe_utm_y=_probe_utm_y,
-            )
 
     return os.path.join(output_dir, f"water_content_xz_{scenario_name}_pctdiff.png")
 
@@ -2754,13 +1741,6 @@ def plot_swc_ensemble_stages(
     stages_dir = os.path.join(output_dir, "swc_stages")
     os.makedirs(stages_dir, exist_ok=True)
 
-    has_utm = utm_x is not None and utm_y is not None
-    _probe_utm_x: list[float] | None = None
-    _probe_utm_y: list[float] | None = None
-    if has_utm and probe_y_coords is not None:
-        if any(y != 0.0 for y in probe_y_coords):
-            _probe_utm_x = list(probe_x_coords) if probe_x_coords else None
-            _probe_utm_y = list(probe_y_coords)
 
     # shape details
     timelapse_models = models_clean.ndim == 4   # (ens, n_time, n_pts, n_layers)
@@ -2824,27 +1804,6 @@ def plot_swc_ensemble_stages(
                 dpi=dpi,
             )
 
-        if has_utm:
-            if timelapse and theta3.shape[0] > 1:
-                plot_water_content_xy_timelapse(
-                    theta_calc=theta3,
-                    utm_x=utm_x, utm_y=utm_y,
-                    survey_labels=survey_labels,
-                    theta_vmin=0.0, theta_vmax=vm,
-                    output_dir=stage_a_dir, scenario_name=tag, dpi=dpi,
-                    probe_utm_x=_probe_utm_x, probe_utm_y=_probe_utm_y,
-                )
-            else:
-                plot_water_content_xy(
-                    theta_calc=theta3[0],
-                    utm_x=utm_x, utm_y=utm_y,
-                    theta_vmin=0.0, theta_vmax=vm,
-                    title=f"SWC Stage A — realisation {ens_idx} XY  [{scenario_name}]",
-                    output_path=os.path.join(stage_a_dir, f"water_content_xy_{tag}.png"),
-                    probe_utm_x=_probe_utm_x, probe_utm_y=_probe_utm_y,
-                    dpi=dpi,
-                )
-
     # ------------------------------------------------------------------
     # STAGE B — averaged models at K = 1, K_opt, K_max
     # ------------------------------------------------------------------
@@ -2895,27 +1854,6 @@ def plot_swc_ensemble_stages(
                 output_path=os.path.join(stage_b_dir, f"water_content_xz_{tag}.png"),
                 dpi=dpi,
             )
-
-        if has_utm:
-            if timelapse and theta3.shape[0] > 1:
-                plot_water_content_xy_timelapse(
-                    theta_calc=theta3,
-                    utm_x=utm_x, utm_y=utm_y,
-                    survey_labels=survey_labels,
-                    theta_vmin=0.0, theta_vmax=vm,
-                    output_dir=stage_b_dir, scenario_name=tag, dpi=dpi,
-                    probe_utm_x=_probe_utm_x, probe_utm_y=_probe_utm_y,
-                )
-            else:
-                plot_water_content_xy(
-                    theta_calc=theta3[0],
-                    utm_x=utm_x, utm_y=utm_y,
-                    theta_vmin=0.0, theta_vmax=vm,
-                    title=f"SWC Stage B — {label} XY  [{scenario_name}]",
-                    output_path=os.path.join(stage_b_dir, f"water_content_xy_{tag}.png"),
-                    probe_utm_x=_probe_utm_x, probe_utm_y=_probe_utm_y,
-                    dpi=dpi,
-                )
 
     # ------------------------------------------------------------------
     # STAGE C — optimal model  (theta_calc already in selected_output)
@@ -3360,158 +2298,6 @@ def plot_water_content_xz_mae_rmse(
     return rmse_path, mae_path, overall_metrics
 
 
-def plot_water_content_xy_mae_rmse(
-    theta_calc: np.ndarray,   # (n_points, n_layers) or (n_time, n_points, n_layers), %VWC
-    theta_true: np.ndarray,   # same shape as theta_calc
-    utm_x: np.ndarray,
-    utm_y: np.ndarray,
-    survey_labels: Sequence[str] | None = None,
-    cmap: str = "YlOrRd",
-    n_cols: int = 2,
-    output_dir: str = ".",
-    scenario_name: str = "scenario",
-    dpi: int = 150,
-    render_mode: str = "imshow",
-    pixel_size_m: float | None = None,
-    bandwidth_m: float | None = None,
-    window_m: float | None = None,
-    grid_resolution: int = 200,
-    interp_method: str = "mean",
-    min_grid_res: int = 20,
-    max_grid_res: int = 500,
-    probe_utm_x: Sequence[float] | None = None,
-    probe_utm_y: Sequence[float] | None = None,
-) -> tuple[str, str, dict]:
-    """
-    Plan-view (XY) counterpart of ``plot_water_content_xz_mae_rmse``:
-    per-point MAE/RMSE (%VWC) between calculated and ground-truth water
-    content, averaged over layers, plotted at each point's UTM location.
-    Only meaningful in 2-D mode. Supersedes the old signed %-difference
-    XY plot (``plot_water_content_pct_diff_xy``) for this purpose -- MAE/
-    RMSE are in physical %VWC units and don't blow up / go undefined when
-    truth is near zero.
-
-    render_mode : {"imshow", "scatter"}
-        Defaults to "imshow" (smooth interpolated raster) rather than
-        "scatter", since a per-pixel error map reads far better as a
-        continuous surface than as isolated squares.
-    pixel_size_m : float or None, optional
-        Physical pixel size [m] for ``render_mode="imshow"``. If None,
-        resolved from ``bandwidth_m``/``window_m`` -- see
-        ``plot_water_content_xy`` for the precedence order and rationale.
-        Falls back to ``grid_resolution`` if none of the three is given.
-    bandwidth_m : float or None, optional
-        See ``plot_water_content_xy``. Takes precedence over ``window_m``.
-
-    Returns
-    -------
-    tuple[str, str, dict]
-        Filepaths (rmse_path, mae_path), plus a dict of overall scalar
-        metrics ``{"mae_overall": ..., "rmse_overall": ...}`` (%VWC,
-        pooled across every time/point/layer cell).
-    """
-    if pixel_size_m is None and render_mode == "imshow":
-        from plots.layer_grids import auto_pixel_size      # lazy: layer_grids imports this module
-        pixel_size_m = auto_pixel_size(
-            utm_x, utm_y, _xy_masks(np.asarray(theta_calc, float), len(utm_x)), window_m)
-        print(f"[PLOT] XY error maps: automatic pixel size {pixel_size_m:g} m")
-    elif pixel_size_m is None:
-        if bandwidth_m is not None:
-            pixel_size_m = float(bandwidth_m)
-        elif window_m is not None:
-            pixel_size_m = 2.0 * float(window_m)
-
-    theta_calc = np.asarray(theta_calc, dtype=float)
-    theta_true = np.asarray(theta_true, dtype=float)
-    if theta_calc.ndim == 2:
-        theta_calc = theta_calc[np.newaxis]
-    if theta_true.ndim == 2:
-        theta_true = theta_true[np.newaxis]
-
-    abs_err_full = np.abs(theta_calc - theta_true)          # (n_time, n_pts, n_layers)
-    sq_err_full = (theta_calc - theta_true) ** 2
-
-    # Per-point summary: mean |err| and RMS err across layers.
-    mae_maps = np.nanmean(abs_err_full, axis=-1)             # (n_time, n_pts)
-    rmse_maps = np.sqrt(np.nanmean(sq_err_full, axis=-1))    # (n_time, n_pts)
-
-    n_time = mae_maps.shape[0]
-    if survey_labels is None:
-        survey_labels = [f"t = {i}" for i in range(n_time)]
-
-    vmax_mae = float(np.nanpercentile(mae_maps, 98)) if mae_maps.size else 5.0
-    vmax_rmse = float(np.nanpercentile(rmse_maps, 98)) if rmse_maps.size else 5.0
-
-    def _plot_and_save(data_maps: np.ndarray, metric_name: str, vmax: float) -> str:
-        n_rows = int(np.ceil(n_time / n_cols))
-        fig_w = 5.5 * n_cols + 1.0
-        fig_h = 5.0 * n_rows
-        fig = plt.figure(figsize=(fig_w, fig_h))
-
-        gs = fig.add_gridspec(
-            n_rows, n_cols + 1,
-            width_ratios=[1.0] * n_cols + [0.04],
-            hspace=0.40, wspace=0.25,
-            left=0.08, right=0.96, top=0.91, bottom=0.06,
-        )
-        cbar_ax = fig.add_subplot(gs[:, -1])
-        sc_ref = None
-
-        for t in range(n_time):
-            row, col = divmod(t, n_cols)
-            ax = fig.add_subplot(gs[row, col])
-            show_y = (col == 0)
-            show_x = (row == n_rows - 1) or (t >= n_time - n_cols)
-
-            epoch_val = float(np.nanmean(data_maps[t]))
-            title_str = f"{survey_labels[t]} ({metric_name}: {epoch_val:.2f} %VWC)"
-
-            sc = _plot_xy_panel(
-                ax=ax, theta_layer_mean=data_maps[t],
-                utm_x=utm_x, utm_y=utm_y,
-                theta_vmin=0.0, theta_vmax=vmax,
-                cmap=cmap, title=title_str,
-                show_xlabel=show_x, show_ylabel=show_y,
-                cbar_label=f"{metric_name} (%VWC)",
-                render_mode=render_mode, pixel_size_m=pixel_size_m,
-                grid_resolution=grid_resolution, interp_method=interp_method,
-                min_grid_res=min_grid_res, max_grid_res=max_grid_res,
-                probe_utm_x=probe_utm_x if t == 0 else None,
-                probe_utm_y=probe_utm_y if t == 0 else None,
-            )
-            sc_ref = sc
-
-        for t in range(n_time, n_rows * n_cols):
-            row, col = divmod(t, n_cols)
-            fig.add_subplot(gs[row, col]).set_visible(False)
-
-        if sc_ref is not None:
-            cbar = fig.colorbar(sc_ref, cax=cbar_ax)
-            cbar.set_label(f"{metric_name} (%VWC)", fontsize=9)
-            cbar.ax.tick_params(labelsize=8)
-
-        fig.suptitle(f"Water Content {metric_name} (XY Plan View) — scenario: {scenario_name}",
-                     fontsize=11, y=0.97)
-
-        os.makedirs(output_dir, exist_ok=True)
-        filename = f"water_content_xy_{scenario_name}_{metric_name.lower()}.png"
-        out_path = os.path.join(output_dir, filename)
-        fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
-        plt.close(fig)
-        print(f"[PLOT] Saved XY {metric_name} map: {out_path}")
-        return out_path
-
-    mae_path = _plot_and_save(mae_maps, "MAE", vmax_mae)
-    rmse_path = _plot_and_save(rmse_maps, "RMSE", vmax_rmse)
-
-    overall_metrics = {
-        "mae_overall": float(np.nanmean(abs_err_full)),
-        "rmse_overall": float(np.sqrt(np.nanmean(sq_err_full))),
-    }
-
-    return rmse_path, mae_path, overall_metrics
-
-
 def plot_error_metrics_from_pipeline(
     selected_output,
     theta_true: np.ndarray,
@@ -3592,27 +2378,6 @@ def plot_error_metrics_from_pipeline(
         "xz_rmse_overall": xz_overall["rmse_overall"],
     }
 
-    has_utm = (utm_x is not None and utm_y is not None)
-    if has_utm:
-        xy_rmse_path, xy_mae_path, xy_overall = plot_water_content_xy_mae_rmse(
-            theta_calc=theta_calc,
-            theta_true=theta_true,
-            utm_x=utm_x, utm_y=utm_y,
-            survey_labels=survey_labels,
-            output_dir=output_dir,
-            scenario_name=scenario_name,
-            render_mode=xy_render_mode,
-            bandwidth_m=bandwidth_m,
-            window_m=window_m,
-            probe_utm_x=probe_utm_x,
-            probe_utm_y=probe_utm_y,
-        )
-        result.update({
-            "xy_rmse_path": xy_rmse_path,
-            "xy_mae_path": xy_mae_path,
-            "xy_mae_overall": xy_overall["mae_overall"],
-            "xy_rmse_overall": xy_overall["rmse_overall"],
-        })
 
     return result
 
@@ -3630,13 +2395,6 @@ if __name__ == "__main__":
     parser.add_argument("--out", default=".", help="Output directory")
     parser.add_argument("--timelapse", action="store_true",
                         help="Generate multi-panel time-lapse figure")
-    parser.add_argument(
-        "--mode", choices=["1d", "2d"], default="1d",
-        help=(
-            "'1d' — XZ cross-section only (default). "
-            "'2d' — XZ + XY plan-view using synthetic UTM coords."
-        ),
-    )
     args = parser.parse_args()
 
     rng = np.random.default_rng(0)
@@ -3651,12 +2409,6 @@ if __name__ == "__main__":
     theta = np.clip(theta, 0, 45)
     cv       = rng.uniform(20, 120, (n_x, n_layers))
     coverage = rng.uniform(-0.5, 2.0, (n_x, n_layers))
-
-    # Synthetic UTM grid anchored to the Alento field survey origin
-    ORIGIN_X = 515487.23   # UTM easting  SW corner of Alento survey
-    ORIGIN_Y = 4468201.66  # UTM northing SW corner of Alento survey
-    utm_x_test = ORIGIN_X + x_coords
-    utm_y_test = ORIGIN_Y + rng.uniform(0, 50, n_x)
 
     if args.timelapse:
         n_t    = 6
@@ -3674,13 +2426,6 @@ if __name__ == "__main__":
             survey_labels=labels,
             output_dir=args.out, scenario_name="test_xz_timelapse",
         )
-        if args.mode == "2d":
-            plot_water_content_xy_timelapse(
-                theta_calc=th_tl,
-                utm_x=utm_x_test, utm_y=utm_y_test,
-                survey_labels=labels,
-                output_dir=args.out, scenario_name="test_xy_timelapse",
-            )
     else:
         plot_water_content_section(
             theta_calc=theta, cv_map=cv,
@@ -3691,12 +2436,6 @@ if __name__ == "__main__":
             title="Test — Soil Water Content (XZ)",
             output_path=os.path.join(args.out, "water_content_xz_test.png"),
         )
-        if args.mode == "2d":
-            plot_water_content_xy(
-                theta_calc=theta,
-                utm_x=utm_x_test, utm_y=utm_y_test,
-                title="Test — Soil Water Content (XY Plan View)",
-                output_path=os.path.join(args.out, "water_content_xy_test.png"),
-            )
+
 
 
