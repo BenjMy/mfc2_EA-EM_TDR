@@ -166,6 +166,13 @@ def mirror_truth_info(gt_dir: str | None) -> tuple[list[float] | None, dict | No
     return depths, settings
 
 
+def normalize_settings(settings: dict | None) -> dict | None:
+    """truth_settings.json with the defaults of older mirrors filled in (no data_forward = CS)."""
+    if settings is None:
+        return None
+    return {**settings, "data_forward": settings.get("data_forward", "CS")}
+
+
 def same_depths(a, b) -> bool:
     return a is not None and b is not None and len(a) == len(b) and np.allclose(a, b)
 
@@ -174,7 +181,7 @@ def find_own_mirror(depths0: list[float], settings: dict | None, root: str = hc.
     """Tag of a mirror under ``root`` whose truth has the layering ``depths0`` and the same truth_settings."""
     for tag in hc.list_mirrors(root):
         d, s = mirror_truth_info(os.path.join(root, tag, "ground_truth"))
-        if same_depths(d, depths0) and s == settings:
+        if same_depths(d, depths0) and normalize_settings(s) == normalize_settings(settings):
             return tag
     return None
 
@@ -202,8 +209,14 @@ def generate_command(depths0: list[float], settings: dict | None) -> str:
                 "--ws-lens-layers " + " ".join(str(v) for v in ln["layers"]), f"--ws-lens-amp {ln['amp']:g}"]
     if ws == "ramp" and s.get("ramp"):
         cmd += [f"--ws-ramp-x {s['ramp']['x_frac']:g}", f"--ws-ramp-width {s['ramp']['width_m']:g}"]
-    cmd.append(f"--tag {depths_tag(depths0)}_ws{ws}")
-    return " ".join(cmd) + "   # + the other options you used for the base mirror (stations, epochs, layout, seed)"
+    df = normalize_settings(s)["data_forward"]
+    suffix = ""
+    if df != "FSlin":                     # the generator default
+        cmd.append(f"--data-forward {df}")
+        suffix = f"_df{df}"
+    cmd.append(f"--tag {depths_tag(depths0)}_ws{ws}{suffix}")
+    return (" ".join(cmd) + "   # stations, epochs, layout and seed at their defaults: "
+            "add them if the base mirror used other values")
 
 
 def own_children(design: str, depths0: list[float], ks: list[int], tag: str, base_p0: list[float],

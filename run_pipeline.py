@@ -60,6 +60,7 @@ import progress_eta
 import EA_EM_config as cfgpaths  # central input-data paths (datasets)
 
 import em_methodology as EMmethod
+import em_start_models
 import em_options
 import em_subsample
 import geometry_utils
@@ -1261,7 +1262,7 @@ def _config_fingerprint(depths0, fixed_depths, param_grid, cond_ranges, gamma,
                           drop_coils=None, spatial_match_tolerance_m=None,
                           pin_layers=None, pin_source=None,
                           em_subsample=None, epochs=None, members=None, data_signature=None,
-                          preprocessing=None) -> str:
+                          preprocessing=None, start_eca_factors=None) -> str:
     """
     Stable content hash of everything that determines the inversion outputs
     cached in Step 1 (ensemble_cache_*.pkl). Used to auto-invalidate a cache
@@ -1288,6 +1289,9 @@ def _config_fingerprint(depths0, fixed_depths, param_grid, cond_ranges, gamma,
         "drop_coils": drop_coils,
         "spatial_match_tolerance_m": spatial_match_tolerance_m,
     }
+    if start_eca_factors is not None:
+        # Only added when set, so every existing cache keeps its hash.
+        payload["start_eca_factors"] = [float(v) for v in start_eca_factors]
     if pin_layers is not None:
         # Only added when pinning is on, so every existing cache keeps its hash.
         payload["pin_layers"] = [bool(v) for v in pin_layers]
@@ -1801,6 +1805,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         FIXED_DEPTHS      = cfg.fixed_depths
         PARAM_GRID        = cfg.param_grid
         COND_RANGES       = cfg.cond_ranges
+        START_ECA_FACTORS = getattr(cfg, "start_eca_factors", None)
         GAMMA             = cfg.gamma
         _cache_path_override = cfg.cache_path
         EM_UNIT           = em_unit if em_unit is not None else getattr(cfg, "em_unit", "ppt")
@@ -1818,6 +1823,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             "forwardModel": ["FSlin"],
         }
         COND_RANGES = [[5.0, 250.0], [5.0, 250.0], [10.0], [10.0]]
+        START_ECA_FACTORS = None
         GAMMA             = 0.0
         _cache_path_override = None
         EM_UNIT           = em_unit if em_unit is not None else "ppt"
@@ -2692,7 +2698,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             DEPTHS0, FIXED_DEPTHS, PARAM_GRID, COND_RANGES,
             sorted(PARAM_GRID.get("gamma", [GAMMA])), DROP_COILS,
             spatial_match_tolerance_m=_fingerprint_tolerance,
-            pin_layers=PIN_LAYERS, pin_source=PIN_SOURCE,
+            pin_layers=PIN_LAYERS, pin_source=PIN_SOURCE, start_eca_factors=START_ECA_FACTORS,
             em_subsample=EM_SUBSAMPLE if data_source == "real" else None,
             data_signature=_mirror_data_signature(EM_FNAMES) if data_source == "real" else None,
             preprocessing=({"percentile": [FILTER_PERCENTILE_QMIN, FILTER_PERCENTILE_QMAX],
@@ -2873,9 +2879,17 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             # "all-minima" and "all-maxima" vectors — see EMmethod.build_conductivity_ensemble
             # for the canonical implementation, now reused here so both code paths
             # can never drift out of sync again).
-            cond_sets = EMmethod.build_conductivity_ensemble(COND_RANGES)
-            print(f"[INFO] Starting-conductivity grid: {len(COND_RANGES)} layers -> "
-                  f"{len(cond_sets)} combinations (was 2 before the Cartesian-product fix).")
+            _eca_start = None
+            if START_ECA_FACTORS is not None:
+                # start models at factor x the survey's median ECa (scenario start_eca_factors). cond_sets keep
+                # the FACTORS (they name the members, e.g. for --stage map); the EC values are set per survey below.
+                cond_sets = [[float(f)] * (len(DEPTHS0) + 1) for f in START_ECA_FACTORS]
+                _eca_start = em_start_models.EcaStart(COND_RANGES, EM_UNIT)
+                print(f"[INFO] Starting models: {list(START_ECA_FACTORS)} x each survey's median ECa")
+            else:
+                cond_sets = EMmethod.build_conductivity_ensemble(COND_RANGES)
+                print(f"[INFO] Starting-conductivity grid: {len(COND_RANGES)} layers -> "
+                      f"{len(cond_sets)} combinations (was 2 before the Cartesian-product fix).")
 
             fixed_depths_list = (
                 [FIXED_DEPTHS] * len(DEPTHS0)
@@ -2888,6 +2902,20 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             bnds_list = _build_inversion_bnds(DEPTHS0, fixed_depths_list, COND_RANGES,
                                               fixed_conds=PIN_LAYERS)
             print(f"[INFO] Inversion bnds (depths+conds, {len(bnds_list)} params): {bnds_list}")
+
+            # Pre-flight: how many layer ECs can this coil set + forward model resolve (em_identifiability.py)?
+            try:
+                import em_identifiability as _emid
+                _f0 = (EM_FNAMES[0] if isinstance(EM_FNAMES, (list, tuple)) else EM_FNAMES)
+                _coils = _emid.coils_of_survey(_f0, EM_UNIT)
+                if DROP_COILS:
+                    _drop = [DROP_COILS] if isinstance(DROP_COILS, str) else list(DROP_COILS)
+                    _coils = [c for c in _coils if c not in _drop]
+                for _fm in PARAM_GRID.get("forwardModel", ["CS"]):
+                    reporter.log("[STEP 1][IDENTIFIABILITY] "
+                                 + _emid.summary_line(_emid.identifiability(DEPTHS0, _coils, _fm)))
+            except Exception as _e:      # a diagnostic only: never stop the run
+                print(f"[STEP 1][IDENTIFIABILITY] skipped: {_e}")
 
             # ---- Optional layer pinning (oracle: pinned EC = synthetic truth) ----
             # Pinned layers keep a per-point EC (n_points, n_layers matrix passed
@@ -2954,6 +2982,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             global_task_idx = 0
             for c_idx, (alpha, beta, gamma_val, method, f_model, conds0) in enumerate(combo_list):
                 for t_idx, file_path in enumerate(files_to_process):
+                    _conds0_task = (_eca_start.conds0(file_path, conds0) if _eca_start is not None
+                                    else conds0)
                     invert_kwargs = {
                         "alpha": alpha, "beta": beta, "gamma": gamma_val,
                         "method": method,
@@ -2966,11 +2996,11 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                         invert_kwargs["rep"] = _rep
                     if _pin_truth_ec is not None:
                         _truth_t = _pin_truth_ec[min(t_idx, _pin_truth_ec.shape[0] - 1)]
-                        _mat = np.tile(np.asarray(conds0, dtype=float), (_truth_t.shape[0], 1))
+                        _mat = np.tile(np.asarray(_conds0_task, dtype=float), (_truth_t.shape[0], 1))
                         _mat[:, _pinned_idx] = _truth_t[:, _pinned_idx]
                         invert_kwargs["fixed_conds"] = list(PIN_LAYERS)
                         invert_kwargs["conds0_matrix"] = _mat
-                    tasks.append((global_task_idx, file_path, DEPTHS0, conds0,
+                    tasks.append((global_task_idx, file_path, DEPTHS0, _conds0_task,
                                    fixed_depths_list, invert_kwargs))
                     task_meta[global_task_idx] = {
                         "combo_idx": c_idx, "t_idx": t_idx, "file": file_path,
@@ -3354,7 +3384,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                     global_task_idx_diag,
                     file_path_diag,
                     DEPTHS0,
-                    meta["conds0"],
+                    (em_start_models.EcaStart(COND_RANGES, EM_UNIT).conds0(file_path_diag, meta["conds0"])
+                     if START_ECA_FACTORS is not None else meta["conds0"]),
                     fixed_depths_list_diag,
                     invert_kwargs_diag,
                 ))

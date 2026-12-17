@@ -382,9 +382,25 @@ python generate_synthetic_real_mirror.py --smc-anomaly 0.15 --smc-anomaly-time-m
 
 Each generator call overwrites its own output folder (old epoch files and the EM prefilter caches are deleted); with the default `--tag auto` that folder depends on the arguments, see the next subsection. Drop old `ensemble_cache_*` files when you regenerate the same folder with another truth. The stand-in stations are snapped onto EM grid nodes because the probe match only looks 3 m (`window_m`) around a station (`--no-snap-stations` to disable). With a 12 m grid, the hyp3 default bandwidths 1 and 2 m are smaller than the spacing: use e.g. `python hyp3_localized_bandwidth.py --data synthetic --bandwidths 12 24 36 48`.
 
+### EM forward model of the mirror data (`--data-forward`, Dec 2026)
+
+All six GEM-2 channels share one geometry (HCP, 1.66 m coil spacing, 1 m height) and differ only in frequency. Under the CS
+(low induction number) forward model the depth sensitivity does not depend on frequency, so CS-made data are six copies of one
+ECa value: one datum per point, whatever the number of layers. A 3- or 4-layer inversion of such data returns its start model
+and regularisation, which is what produced the reversed EC layering (top layer too conductive) of the lens L3/L4 runs.
+`python em_identifiability.py --depths0 0.225 0.6` prints how many layer ECs a design can resolve (CS: 1; FSlin: 2), and every
+run logs the same line in Step 1 (`[STEP 1][IDENTIFIABILITY]`).
+
+Since then the generator makes the ECa with **FSlin** by default (`--data-forward FSlin`; `--data-forward CS` = the old
+mirrors, auto tag suffix `dfCS`) and writes into the scenario: the same forward model for the inversion, an alpha sweep of
+0.0003 to 0.01 (`alpha_range_log`; at alpha >= ~0.03 the profile goes flat) and `start_eca_factors: [0.5, 2.0]` (each member
+starts from a homogeneous model at 0.5x / 2x the survey's median ECa instead of the 0.01 / 300 mS/m bounds). `data_forward`
+is recorded in `ground_truth/truth_settings.json` (missing = CS), so hyp1 `--truth own` only pairs mirrors made the same way.
+Mirrors made before this change are CS mirrors: regenerate them to use the FSlin data.
+
 ### Several mirrors side by side (`--tag` / `--mirror`)
 
-`generate_synthetic_real_mirror.py --tag auto` (default) builds a tag from the arguments that differ from their defaults and writes everything to `mfc2_synthetic/<tag>/`, with the tag also in the scenario name, `output_dir` and `cache_tag` (`mfc2_real_synthetic_mirror_<tag>`). All-default arguments give an empty tag: the legacy `mfc2_synthetic/mfc2_real_synthetic_mirror.json`. `--tag ""` forces no tag, `--tag NAME` sets one by hand. The tag covers `--depths0` (`d0p225`), `--ws-truth` / `--ws-vary` (`wsanomaly-sigs-sigw`), `--smc-anomaly*`, `--epochs`, `--layout`, `--grid-spacing`, `--scale`, `--max-points`, `--forward-models`, `--standin-stations` / `--coord-csv`, noise and TDR options, `--seed` and `--em-method`, joined with `_`, e.g. `d0p225_wsanomaly-sigs-sigw`. The generator prints the matching command at the end.
+`generate_synthetic_real_mirror.py --tag auto` (default) builds a tag from the arguments that differ from their defaults and writes everything to `mfc2_synthetic/<tag>/`, with the tag also in the scenario name, `output_dir` and `cache_tag` (`mfc2_real_synthetic_mirror_<tag>`). All-default arguments give an empty tag: the legacy `mfc2_synthetic/mfc2_real_synthetic_mirror.json`. `--tag ""` forces no tag, `--tag NAME` sets one by hand. The tag covers `--depths0` (`d0p225`), `--ws-truth` / `--ws-vary` (`wsanomaly-sigs-sigw`), `--smc-anomaly*`, `--epochs`, `--layout`, `--grid-spacing`, `--scale`, `--max-points`, `--data-forward`, `--forward-models`, `--standin-stations` / `--coord-csv`, noise and TDR options, `--seed` and `--em-method`, joined with `_`, e.g. `d0p225_wsanomaly-sigs-sigw`. The generator prints the matching command at the end.
 
 ```bash
 # homogeneous WS (default --ws-truth constant), 2 layers

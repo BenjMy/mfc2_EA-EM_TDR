@@ -389,6 +389,14 @@ class ScenarioConfig:
     pin_ec_file: str | None = None
     """Path of the .npy read when ``pin_source == 'file'`` (mS/m)."""
 
+    start_eca_factors: list | None = None
+    """Optional Step-1 starting models as multiples of each survey's median ECa,
+    e.g. [0.5, 2.0] = two homogeneous start models per survey at 0.5x and 2x its
+    median ECa (clipped to ``cond_ranges``). Replaces the Cartesian product of the
+    ``cond_ranges`` ends, which starts members at the bounds (0.01 / 300 mS/m): a
+    layer the data barely see then keeps its start value. ``cond_ranges`` stay the
+    solver bounds. None (default) = the Cartesian product, as before."""
+
     ws_bounds: dict | None = None
     """Optional override of the Waxman-Smits calibration bounds used by the
     Step 2 / Step 4 optimizer (default em_methodology.WS_BOUNDS:
@@ -1420,6 +1428,12 @@ def _validate(name: str, raw: dict) -> None:
             f"got {ws_xy_correlation_m!r}."
         )
 
+    sef = raw.get("start_eca_factors", None)
+    if sef is not None and (not isinstance(sef, list) or not sef
+                            or not all(isinstance(v, (int, float)) and v > 0 for v in sef)):
+        raise ValueError(f"Scenario '{name}': start_eca_factors must be a non-empty list of "
+                         f"positive numbers, got {sef!r}.")
+
     # ---- Ensemble spread: alpha log-sweep -----------------------------
     alpha_range = raw.get("alpha_range_log", None)
     if alpha_range is not None:
@@ -1661,6 +1675,8 @@ def load_scenario(
         ),
         # Ensemble spread
         alpha_range_log   = alpha_range_log,
+        start_eca_factors = ([float(v) for v in raw["start_eca_factors"]]
+                             if raw.get("start_eca_factors") is not None else None),
         # 2-D grid
         grid_num_x        = int(raw.get("grid_num_x", 10)),
         grid_num_y        = int(raw.get("grid_num_y", 5)),
