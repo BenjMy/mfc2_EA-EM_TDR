@@ -51,6 +51,7 @@ from __future__ import annotations
 
 from EA_EM_config import OUTPUT_ROOT  # central output root (EA_EM_config.py)
 import em_options
+import em_instruments
 import argparse
 import json
 import os
@@ -95,6 +96,14 @@ GEM2_COILS = [
     "HCP1.66f18325h1", "HCP1.66f63025h1", "HCP1.66f92775h1",
 ]
 GEM2_COIL_SEP = 1.66  # metres, shared by all six GEM-2 channels above
+
+# Simulated instrument (see em_instruments.py and configure_instrument). Default = the real GEM-2 setup
+# above, exported as Q_<f>Hz ppm columns like the real files. Any other setup (CMD Mini-Explorer 6L,
+# GEM-2 at another height) writes ECa [mS/m] columns named by EMagPy coil, read with no unit conversion.
+INSTRUMENT, ORIENTATION, HEIGHT = "gem2", "HCP", None
+COILS = list(GEM2_COILS)
+ECA_NOISE_ABS = 0.0   # mS/m, added on top of the relative --eca-noise
+ECA_NOISE_REL = 0.03  # relative --eca-noise, recorded in the scenario JSON
 
 DEPTHS0 = [0.3, 0.6, 1.0]          # matches ensemble_scenarios.json "2d_real"
 
@@ -620,24 +629,30 @@ def generate_em_surveys(outdir: str, scale: float, max_points: int,
         k = Problem()
         models_input = [np.asarray(ec_layers, dtype=float)]
         depths_input = [np.tile(depths_row, (n_points, 1))]
-        res = k.forward(forwardModel=DATA_FORWARD, coils=GEM2_COILS,
+        res = k.forward(forwardModel=DATA_FORWARD, coils=COILS,
                         models=models_input, depths=depths_input)
-        eca_mS_m = np.array(res[0].values, dtype=float).reshape(n_points, len(GEM2_COILS))
+        eca_mS_m = np.array(res[0].values, dtype=float).reshape(n_points, len(COILS))
 
         if eca_noise_level > 0:
             eca_mS_m *= (1.0 + rng.normal(0.0, eca_noise_level, size=eca_mS_m.shape))
+        if ECA_NOISE_ABS > 0:
+            eca_mS_m += rng.normal(0.0, ECA_NOISE_ABS, size=eca_mS_m.shape)
 
-        # ECa [mS/m] -> quadrature ppm, exact inverse of Survey.readDF(unit='ppm')
-        q_ppm = np.zeros_like(eca_mS_m)
-        for c_idx, coil in enumerate(GEM2_COILS):
-            freq = float(coil.split("f")[1].split("h")[0])
-            eca_Sm = eca_mS_m[:, c_idx] / 1e3
-            q_ppm[:, c_idx] = eca2Q(eca_Sm, GEM2_COIL_SEP, freq) * 1e6
-
-        freq_labels = ["425Hz", "1525Hz", "5325Hz", "18325Hz", "63025Hz", "92775Hz"]
         df = pd.DataFrame({"X": x, "Y": y, "GPSalt": elev})
-        for c_idx, lbl in enumerate(freq_labels):
-            df[f"Q_{lbl}"] = q_ppm[:, c_idx]
+        if legacy_q_export():
+            # ECa [mS/m] -> quadrature ppm, exact inverse of Survey.readDF(unit='ppm')
+            q_ppm = np.zeros_like(eca_mS_m)
+            for c_idx, coil in enumerate(COILS):
+                freq = float(coil.split("f")[1].split("h")[0])
+                eca_Sm = eca_mS_m[:, c_idx] / 1e3
+                q_ppm[:, c_idx] = eca2Q(eca_Sm, GEM2_COIL_SEP, freq) * 1e6
+            freq_labels = ["425Hz", "1525Hz", "5325Hz", "18325Hz", "63025Hz", "92775Hz"]
+            for c_idx, lbl in enumerate(freq_labels):
+                df[f"Q_{lbl}"] = q_ppm[:, c_idx]
+        else:
+            # ECa [mS/m] straight into EMagPy-named coil columns (what a CMD export holds once renamed)
+            for c_idx, coil in enumerate(COILS):
+                df[coil] = eca_mS_m[:, c_idx]
 
         fname = f"{raw_idx}_ALENTO_{ddmmyy}.csv"
         fpath = os.path.join(em_dir, fname)
@@ -663,6 +678,21 @@ def configure_data_forward(name: str) -> None:
     if name not in DATA_FORWARDS:
         raise ValueError(f"data forward model must be one of {DATA_FORWARDS}, got {name!r}")
     DATA_FORWARD = name
+
+
+def configure_instrument(instrument: str = "gem2", orientation: str = "HCP", height: float | None = None,
+                         eca_noise_abs: float = 0.0) -> None:
+    """Set the simulated EMI instrument (em_instruments.coils). Call before generate_em_surveys."""
+    global INSTRUMENT, ORIENTATION, HEIGHT, COILS, ECA_NOISE_ABS
+    if eca_noise_abs < 0:
+        raise ValueError("eca_noise_abs must be >= 0")
+    COILS = em_instruments.coils(instrument, orientation, height)
+    INSTRUMENT, ORIENTATION, HEIGHT, ECA_NOISE_ABS = instrument, orientation, height, float(eca_noise_abs)
+
+
+def legacy_q_export() -> bool:
+    """True when the mirror writes the real GEM-2 Q_<f>Hz ppm columns (default instrument)."""
+    return em_instruments.is_gem2_default(INSTRUMENT, ORIENTATION, HEIGHT)
 
 
 def configure_layers(depths0) -> None:
@@ -822,11 +852,14 @@ def write_scenario_json(outdir: str, em_dir: str, tdr_dir: str, coord_file: str,
             "output_dir": OUTPUT_ROOT + "/" + name,
             "data_source": "real",
             "em_data_dir": em_dir,
-            "em_unit": "ppm",
+            "em_unit": "ppm" if legacy_q_export() else "ppt",   # ECa columns need no conversion; GF convention
             "tdr_data_dir": tdr_dir,
             "coord_file": coord_file,
             "ground_truth_dir": os.path.join(outdir, "ground_truth"),   # truth maps in Step 0 (plots/synthetic_truth.py)
             "time_tolerance_days": 3.0,
+            "_instrument": {"name": INSTRUMENT, "orientation": ORIENTATION, "coils": list(COILS),
+                            "eca_noise_abs_mS_m": ECA_NOISE_ABS,
+                            "export": "Q ppm" if legacy_q_export() else "ECa mS/m (EMagPy coil columns)"},
             "realization_index": 0,
             "depths0": DEPTHS0,
             "ws_fixed_params": {"a": True, "m": True, "sigma_w": False, "sigma_s": False},
@@ -841,7 +874,7 @@ def write_scenario_json(outdir: str, em_dir: str, tdr_dir: str, coord_file: str,
             "window_m": 3.0,
             "spatial_match_tolerance_m": 3.0,
             "tdr_noise_std": 0.015,
-            "eca_noise_level": 0.03,
+            "eca_noise_level": ECA_NOISE_REL,
             # Raw-ECa cleaning is meant for field spikes. The synthetic grid has none, and the default
             # 5-95 % percentile cut drops ~11-16 % of the points per epoch (~29 % of the grid once an
             # epoch-common point is required), leaving holes in every map. Off here; set numbers to
@@ -924,6 +957,11 @@ def auto_tag(args) -> str:
         p.append("seed" + str(args.seed))
     if args.em_method != em_options.RUN_DEFAULT_EM:
         p.append(args.em_method)
+    inst = em_instruments.tag(args.instrument, args.orientation, args.height)
+    if inst:
+        p.append(inst)
+    if args.eca_noise_abs is not None and args.eca_noise_abs != em_instruments.DEFAULT_NOISE[args.instrument][1]:
+        p.append("ecaabs" + _fmt(args.eca_noise_abs))
     return "_".join(p)
 
 
@@ -967,7 +1005,17 @@ def main():
                           "never moved (a warning lists those left without an EM point).")
     ap.add_argument("--no-snap-stations", action="store_true",
                      help="keep the stand-in stations where they are instead of snapping them onto EM grid nodes")
-    ap.add_argument("--eca-noise", type=float, default=0.03)
+    ap.add_argument("--eca-noise", type=float, default=0.03,
+                     help="relative ECa noise (default 0.03 = 3 %%)")
+    ap.add_argument("--instrument", choices=em_instruments.INSTRUMENTS, default="gem2",
+                     help="EMI instrument to simulate: gem2 (default: HCP 1.66 m, six frequencies, like the real data) "
+                          "or cmd6l (GF CMD Mini-Explorer 6L: six spacings 0.20-1.50 m at 30 kHz). See em_instruments.py.")
+    ap.add_argument("--orientation", choices=em_instruments.ORIENTATIONS, default="HCP",
+                     help="coil orientation: HCP (default), VCP, or both (two passes, twice the channels)")
+    ap.add_argument("--height", type=float, default=None, metavar="H",
+                     help="instrument height above ground [m] (default: gem2 1.0 as in the real survey, cmd6l 0.1)")
+    ap.add_argument("--eca-noise-abs", type=float, default=None, metavar="MS_M",
+                     help="absolute ECa noise [mS/m] added to the relative one (default: gem2 0, cmd6l 0.5)")
     ap.add_argument("--tdr-noise-std", type=float, default=0.015)
     ap.add_argument("--tdr-freq-days", type=int, default=1,
                      help="Days between synthetic TDR readings (1 = daily, matching "
@@ -1023,6 +1071,12 @@ def main():
     if tag:
         args.outdir = os.path.join(args.outdir, tag)
         print(f"[TAG] {tag!r} -> {args.outdir}")
+    if args.eca_noise_abs is None:
+        args.eca_noise_abs = em_instruments.DEFAULT_NOISE[args.instrument][1]
+    configure_instrument(args.instrument, args.orientation, args.height, args.eca_noise_abs)
+    global ECA_NOISE_REL
+    ECA_NOISE_REL = args.eca_noise
+    print(f"[EM] instrument {args.instrument} {args.orientation}: {', '.join(COILS)}")
     configure_ws_truth(args.ws_truth, args.ws_vary)
     configure_data_forward(args.data_forward)
     configure_ws_shapes(lens_center_frac=args.ws_lens_center, lens_sigma_m=args.ws_lens_sigma,
@@ -1074,7 +1128,12 @@ def main():
                             "angle_deg": LENS_ANGLE_DEG, "layers": list(LENS_LAYERS), "amp": LENS_AMP},
                    "ramp": {"x_frac": RAMP_X_FRAC, "width_m": RAMP_WIDTH_M},
                    # forward model of the synthetic ECa (absent in older mirrors = CS)
-                   "data_forward": DATA_FORWARD}, f)
+                   "data_forward": DATA_FORWARD,
+                   # instrument only when not the legacy GEM-2 (old mirrors keep matching): hyp1 --truth own
+                   # pairs a design with a mirror of the SAME truth AND instrument
+                   **({} if legacy_q_export() else
+                      {"instrument": {"name": INSTRUMENT, "orientation": ORIENTATION, "height": HEIGHT,
+                                      "eca_noise_abs": ECA_NOISE_ABS}})}, f)
 
     em_dir = os.path.join(args.outdir, "EMI_MFC2_synthetic")
     tdr_dir = os.path.join(args.outdir, "daily_MFC_synthetic")
