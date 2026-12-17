@@ -2,7 +2,7 @@
 
 EA-EM pipeline: ensemble EM (ECa) inversion + TDR-calibrated Waxman-Smits petrophysics → soil water content. Works on synthetic scenarios and on real MFC2 field data.
 
-Outputs go to `mfc2_outputs/<scenario output_dir>/<NNNN>_<scenario>/`; every run is appended to `mfc2_outputs/run_log.csv`.
+Outputs go to `mfc2_outputs/<scenario output_dir>/<NNNN>_<scenario>/`; every run is appended to `mfc2_outputs/run_log.csv` (field data) or `mfc2_outputs/run_log_synthetic.csv` (synthetic scenarios and synthetic mirrors).
 
 ## Installation
 
@@ -782,3 +782,10 @@ python diagnose_identifiability.py --forward-models CS --plot identifiability.pn
 `compare_runs_vs_truth.py` also compares each run that used a localized calibration with its own global fit
 (`<label> [global fit]`), prints a table and draws EC RMSE per layer, theta RMSE per layer, the paired change with a 95 % cell
 bootstrap interval, and the share of EC errors inside +/- 2 posterior std.
+
+## Future perspectives
+
+The pipeline links two sources: EM apparent conductivity (ECa), inverted into a layered EC model, and TDR soil water content, used to calibrate the Waxman-Smits relation that turns EC into water content. Both ends could take other data:
+
+- **Other soil-water observations for the calibration.** Examples are neutron probe readings (deeper and with a larger support volume than TDR, so they could constrain the horizons the 15 / 30 cm TDR sensors cannot see), gravimetric samples, or other capacitance / TDR networks. Each source needs its own depth, support volume and error model in the calibration.
+- **Other sources of EC / ECa data.** An example is electrical resistivity tomography (ERT), which gives a depth-resolved EC model along transects or in 3-D and could replace or constrain the EM inversion (for instance as a prior on the layer EC or the interface depths). Other EMI instruments, coil geometries or heights are also candidates. The inverted EC would still go through the same Waxman-Smits calibration, but its resolution and depth sensitivity differ from the EM inversion, and that has to be carried into the uncertainty.
