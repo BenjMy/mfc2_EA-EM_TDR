@@ -212,3 +212,37 @@ def test_validation_log_fields_helper():
     assert rp._validation_log_fields(R()) == {"val_rmse_pct": "4.5000", "val_rsr": ""}
     assert rp._validation_log_fields(type("E", (), {"get_metric": lambda s, n, d="": d})()) == \
         {"val_rmse_pct": "", "val_rsr": ""}
+
+
+# --- synthetic runs log to their own file (run_log_synthetic.csv) ---------------------------------
+def test_synthetic_runs_get_their_own_log():
+    import run_log
+    assert os.path.basename(run_log.SYNTHETIC_RUN_LOG) == "run_log_synthetic.csv"
+    assert run_log.is_synthetic_run("synthetic")
+    assert run_log.is_synthetic_run("real", "mfc2_synthetic/lens/ground_truth")      # synthetic mirror
+    assert not run_log.is_synthetic_run("real", None)
+    assert run_log.default_run_log(True) == run_log.SYNTHETIC_RUN_LOG
+    assert run_log.default_run_log(False) == run_log.DEFAULT_RUN_LOG
+    import run_pipeline
+    assert run_pipeline.default_run_log is run_log.default_run_log
+
+
+def test_runlog_reads_several_logs_merged_by_time(tmp_path):
+    import run_log
+    real, syn = str(tmp_path / "run_log.csv"), str(tmp_path / "run_log_synthetic.csv")
+    run_log.RunLog(real).append({"run_id": "r1", "timestamp": "2026-12-01 10:00:00", "scenario": "a"})
+    run_log.RunLog(syn).append({"run_id": "s1", "timestamp": "2026-12-02 10:00:00", "scenario": "a"})
+    run_log.RunLog(real).append({"run_id": "r2", "timestamp": "2026-12-03 10:00:00", "scenario": "b"})
+    both = run_log.RunLog([real, syn, str(tmp_path / "missing.csv")])
+    assert [r["run_id"] for r in both.rows()] == ["r1", "s1", "r2"]
+    assert both.by_id("s1")["scenario"] == "a"
+    assert both.latest(scenario="a")["run_id"] == "s1"
+    assert [r["run_id"] for r in run_log.RunLog(real).rows()] == ["r1", "r2"]
+
+
+def test_hyp_children_read_the_log_they_write():
+    import argparse
+    import hyp_common as hc
+    assert hc.run_log_for(argparse.Namespace(data="synthetic")) == hc.RUN_LOG_SYNTHETIC
+    assert hc.run_log_for(argparse.Namespace(data=None)) == hc.RUN_LOG
+    assert hc.run_log_for(argparse.Namespace(data="synthetic"), ["--beta", "0", "--log-file", "x.csv"]) == "x.csv"

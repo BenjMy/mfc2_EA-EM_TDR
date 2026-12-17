@@ -331,7 +331,7 @@ def _seq_from_output_dir(output_dir: str):
     return int(m.group(1)) if m else None
 
 
-def resolve_ids_to_reports(ids: list[str], log_file: str) -> "OrderedDict[str, dict]":
+def resolve_ids_to_reports(ids: list[str], log_file: "str | list[str]") -> "OrderedDict[str, dict]":
     """
     Look up one or more run identifiers in the shared run-log CSV written
     by ``run_pipeline.py`` (see its ``append_run_log`` / ``DEFAULT_RUN_LOG``)
@@ -364,13 +364,16 @@ def resolve_ids_to_reports(ids: list[str], log_file: str) -> "OrderedDict[str, d
     plain number is ambiguous, or a resolved report_path no longer exists
     on disk.
     """
-    if not os.path.isfile(log_file):
+    files = [log_file] if isinstance(log_file, str) else list(log_file)
+    found = [f for f in files if os.path.isfile(f)]
+    if not found:
         raise FileNotFoundError(
             f"--ids given but run-log CSV not found: {log_file!r} "
             f"(this file is written by run_pipeline.py; pass --log-file "
             f"to point at a different location)."
         )
-    log_df = pd.read_csv(log_file, dtype=str)
+    log_df = pd.concat([pd.read_csv(f, dtype=str) for f in found], ignore_index=True)
+    log_file = found[0] if len(found) == 1 else found
     if "run_id" not in log_df.columns:
         raise ValueError(f"{log_file!r} has no 'run_id' column -- is this a run-log CSV?")
 
@@ -995,10 +998,11 @@ def main() -> None:
                           "(e.g. field_survey_2d:7) to pin one, or pass the full "
                           "run_id string. Styles can be mixed. Combine with "
                           "--reports if given.")
-    ap.add_argument("--log-file", default=OUTPUT_ROOT + "/run_log.csv",
-                     help="Path to the run-log CSV written by run_pipeline.py "
-                          "(default: mfc2_outputs/run_log.csv). Only used when "
-                          "--ids is given.")
+    ap.add_argument("--log-file", nargs="+",
+                     default=[OUTPUT_ROOT + "/run_log.csv", OUTPUT_ROOT + "/run_log_synthetic.csv"],
+                     help="Run-log CSV(s) written by run_pipeline.py "
+                          "(default: mfc2_outputs/run_log.csv and run_log_synthetic.csv). "
+                          "Only used when --ids is given.")
     ap.add_argument("--labels", nargs="+", default=None,
                      help="Optional scenario labels, same order/count as the "
                           "combined --ids + --reports list. Defaults to the "

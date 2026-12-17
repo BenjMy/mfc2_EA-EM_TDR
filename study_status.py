@@ -35,6 +35,7 @@ from EA_EM_config import OUTPUT_ROOT
 from run_log import RunLog, infer_study_type, read_run_manifest
 
 SHARED_LOG = os.path.join(OUTPUT_ROOT, "run_log.csv")
+SYNTHETIC_LOG = os.path.join(OUTPUT_ROOT, "run_log_synthetic.csv")
 SWC_LOG = os.path.join(OUTPUT_ROOT, "run_log_swc_study.csv")
 FAILED = {"FAIL", "FAILED", "ERROR"}
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -249,13 +250,13 @@ def build_report(logs: list[str], matrix: "OrderedDict[str, dict]", only: list[s
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     ap.add_argument("--log-file", nargs="+", default=None,
-                    help=f"run logs (default: {SHARED_LOG} and {SWC_LOG} when they exist)")
+                    help=f"run logs (default: {SHARED_LOG}, {SYNTHETIC_LOG} and {SWC_LOG} when they exist)")
     ap.add_argument("--out", default="STUDY_STATUS.md")
     ap.add_argument("--study-type", nargs="+")
     ap.add_argument("--swc-preset", default="oat", choices=["oat", "main", "full", "smoke"])
     ap.add_argument("--npos", type=int, default=5, help="SWC positions in the printed 1-D commands")
     a = ap.parse_args(argv)
-    logs = a.log_file or [p for p in (SHARED_LOG, SWC_LOG) if os.path.isfile(p)]
+    logs = a.log_file or [p for p in (SHARED_LOG, SYNTHETIC_LOG, SWC_LOG) if os.path.isfile(p)]
     if not logs:
         print("[study_status] no run log found (pass --log-file)", file=sys.stderr)
         return 2

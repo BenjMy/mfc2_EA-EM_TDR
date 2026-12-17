@@ -11,7 +11,8 @@ Every hypothesis script does the same four things; only step 1 differs:
    and check that every one loads, so a typo fails now and not after hours of Step 1.
 3. PRINT the plan (and the exact ``run_one_scenario.sh`` commands); ``--dry-run`` stops here.
 4. RUN ``run_one_scenario.sh`` once per scenario and collect the rows of
-   ``mfc2_outputs/run_log.csv`` into ``<out-dir>/<tag>_summary.csv``.
+   ``mfc2_outputs/run_log.csv`` (``run_log_synthetic.csv`` for the synthetic mirror) into
+   ``<out-dir>/<tag>_summary.csv``.
 
 To add a hypothesis: copy ``hyp3_localized_bandwidth.py`` (the smallest one), change
 ``QUESTION`` and the scenario generator, and register it in ``run_all_hypotheses.py``.
@@ -47,7 +48,17 @@ SYNTHETIC_BASE = "mfc2_real_synthetic_mirror"
 DATASETS = {"real": (BASE_CONFIG, BASE_SCENARIO),
             "synthetic": (SYNTHETIC_CONFIG, SYNTHETIC_BASE)}
 SYNTHETIC_OUT_ROOT = OUT_ROOT + "_synthetic"
-RUN_LOG = os.path.join(OUTPUT_ROOT, "run_log.csv")
+RUN_LOG = os.path.join(OUTPUT_ROOT, "run_log.csv")                       # field-data runs
+RUN_LOG_SYNTHETIC = os.path.join(OUTPUT_ROOT, "run_log_synthetic.csv")   # synthetic mirror runs (run_log.py)
+
+
+def run_log_for(args: argparse.Namespace, extra: list[str] | None = None) -> str:
+    """The run log the children of this study write to: an explicit ``-- --log-file PATH`` wins, else
+    ``run_log_synthetic.csv`` for the synthetic mirror (``--mirror`` / ``--data synthetic``), else run_log.csv."""
+    extra = list(extra or [])
+    if "--log-file" in extra[:-1]:
+        return extra[extra.index("--log-file") + 1]
+    return RUN_LOG_SYNTHETIC if getattr(args, "data", None) == "synthetic" else RUN_LOG
 
 FAST_EPOCHS = 2
 FAST_SUBSAMPLE = {"mode": "probes", "radius_m": 5.0}
@@ -484,7 +495,8 @@ def wants_compare(args: argparse.Namespace) -> bool:
 
 def compare_runs(roots: list[str], out_dir: str, args: argparse.Namespace) -> int:
     import compare_all
-    return compare_all.report(roots, out_dir, args.compare_ref, log_path=RUN_LOG)
+    return compare_all.report(roots, out_dir, args.compare_ref,
+                              log_path=run_log_for(args, passthrough_args(args)))
 
 
 # --------------------------------------------------------------------------
@@ -559,16 +571,17 @@ def execute(*, tag: str, cfg: dict, names: list[str], args: argparse.Namespace,
     if getattr(args, "plot_map", False):
         return _plot_maps_only(cfg, names, cfg_path, clean_old=getattr(args, "clean_old", False))
 
+    log_path = run_log_for(args, extra)
     rows, failed = [], []
     summary_path = os.path.join(args.out_dir, f"{ftag}_summary.csv")
     stop = False
     for n in names:
         calibration = None
         for st in run_stages:
-            before = len(read_run_log())
+            before = len(read_run_log(log_path))
             t0 = time.time()
             rc = subprocess.call(pipeline_command(n, cfg_path, args.mode, args.fast, extra, st, calibration))
-            new = [r for r in read_run_log()[before:] if r.get("scenario", "").startswith(n)]
+            new = [r for r in read_run_log(log_path)[before:] if r.get("scenario", "").startswith(n)]
             row = dict(new[-1]) if new else {"status": f"no run-log row (exit {rc})"}
             row.update({"scenario": n, "stage": st if args.stage == "both" else args.stage,
                         **((row_info or {}).get(n, {}))})

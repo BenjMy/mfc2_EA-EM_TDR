@@ -30,7 +30,7 @@ import shutil
 import sys
 import tempfile
 
-from run_log import DEFAULT_RUN_LOG, RUN_LOG_COLUMNS, RunLog
+from run_log import ALL_RUN_LOGS, DEFAULT_RUN_LOG, RUN_LOG_COLUMNS, RunLog  # noqa: F401
 from EA_EM_config import OUTPUT_ROOT
 
 
@@ -91,7 +91,8 @@ def clean(log_path: str, root: str, seqs: set[int], scenario: str | None,
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Remove run-log rows whose run folder was deleted.")
-    ap.add_argument("--log", default=DEFAULT_RUN_LOG, help=f"run-log CSV (default: {DEFAULT_RUN_LOG})")
+    ap.add_argument("--log", nargs="+", default=list(ALL_RUN_LOGS),
+                    help=f"run-log CSV(s) (default: {' and '.join(ALL_RUN_LOGS)})")
     ap.add_argument("--all-logs", action="store_true",
                     help=f"clean every {OUTPUT_ROOT}/run_log*.csv")
     ap.add_argument("--seq", type=int, nargs="+", default=[], help="also drop these run numbers")
@@ -101,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-backup", action="store_true", help="skip the .bak copy")
     a = ap.parse_args(argv)
 
-    logs = sorted(glob.glob(os.path.join(OUTPUT_ROOT, "run_log*.csv"))) if a.all_logs else [a.log]
+    logs = sorted(glob.glob(os.path.join(OUTPUT_ROOT, "run_log*.csv"))) if a.all_logs else list(a.log)
     total = 0
     for lp in logs:
         total += clean(lp, a.root, set(a.seq), a.scenario, a.apply, not a.no_backup)

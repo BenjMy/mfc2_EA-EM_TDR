@@ -325,7 +325,7 @@ def plot(rows: list[dict], path: str, stage: str) -> None:
 def report(roots: list[str], out_dir: str, refs: list[str] | None = None, log_path: str | None = None) -> int:
     """Collect, compare, print and write ``compare_all.csv`` and one ``compare_all_<stage>.png`` per stage.
     0 = a comparison was written."""
-    log_path = log_path or run_log.DEFAULT_RUN_LOG
+    log_path = log_path or list(run_log.ALL_RUN_LOGS)    # both logs: field data and synthetic runs
     rows, n_failed = collect(roots, log_path)
     outside = None
     if refs and any(not find_reference(rows, ref) for ref in refs):
@@ -381,7 +381,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="+", help="study folder(s) whose runs are compared")
     ap.add_argument("--ref", nargs="+", default=None, help="reference run(s): run id, folder name or scenario")
-    ap.add_argument("--log-file", default=None, help="run-log CSV (default: the shared one)")
+    ap.add_argument("--log-file", nargs="+", default=None,
+                    help="run-log CSV(s) (default: run_log.csv and run_log_synthetic.csv)")
     ap.add_argument("--out-dir", default=None, help="where compare_all.csv/.png go (default: the first folder)")
     args = ap.parse_args(argv)
     return report(args.folders, args.out_dir or args.folders[0], args.ref, args.log_file)

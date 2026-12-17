@@ -488,6 +488,7 @@ class PipelineReporter:
 # run_manifest.json live in run_log.py. DEFAULT_RUN_LOG / RUN_LOG_COLUMNS /
 # append_run_log keep their old names here for the existing call sites.
 from run_log import (DEFAULT_RUN_LOG, RUN_LOG_COLUMNS, RunLog, git_commit,  # noqa: E402,F401
+                     SYNTHETIC_RUN_LOG, default_run_log, is_synthetic_run,
                      write_run_manifest)
 
 def _validation_log_fields(reporter) -> dict:
@@ -1725,7 +1726,9 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     log_file : str or None, optional
         Path to the shared run-log CSV that gets one appended row per run
         (see ``append_run_log``). ``None`` (default) uses
-        ``DEFAULT_RUN_LOG`` (``mfc2_outputs/run_log.csv``).
+        ``DEFAULT_RUN_LOG`` (``mfc2_outputs/run_log.csv``) for field data and
+        ``SYNTHETIC_RUN_LOG`` (``mfc2_outputs/run_log_synthetic.csv``) for
+        synthetic scenarios and synthetic mirrors.
     train_val_split_method : str or None, optional
         Split TDR/SWC observations into train (drives Step 2/4 fitting and
         Step 3/5 K-selection) and validation (held out, reported once in
@@ -2027,7 +2030,10 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
 
     # Initialise run reporter
     # (_scenario_name was already set above, alongside OUTPUT_DIR)
-    LOG_FILE = log_file or DEFAULT_RUN_LOG
+    # Synthetic scenarios and synthetic mirrors log to run_log_synthetic.csv, field data to run_log.csv
+    # (run_log.default_run_log); an explicit --log-file wins.
+    LOG_FILE = log_file or default_run_log(
+        is_synthetic_run(data_source, getattr(cfg, "ground_truth_dir", None) if cfg is not None else None))
     # Announce the resolved output_dir on stdout so a wrapper script (e.g.
     # run_one_scenario.sh) can pick it up and know exactly where this run's
     # files are landing, instead of re-deriving/guessing it independently
@@ -5647,8 +5653,9 @@ if __name__ == "__main__":
         help="Path to the shared run-log CSV that gets one row appended "
              "per run (run_id, scenario, mode, status, key metrics, "
              "path to this run's pipeline_report_*.md, ...). Default: "
-             f"'{DEFAULT_RUN_LOG}'. compare_scenarios.py --ids reads this "
-             "file to resolve a run_id to its report automatically.",
+             f"'{DEFAULT_RUN_LOG}' for field data, '{SYNTHETIC_RUN_LOG}' for "
+             "synthetic scenarios and synthetic mirrors. compare_scenarios.py "
+             "--ids reads both to resolve a run_id to its report automatically.",
     )
     parser.add_argument(
         "--gamma", nargs="+", type=float, default=None, metavar="G",

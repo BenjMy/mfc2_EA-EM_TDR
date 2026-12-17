@@ -39,7 +39,8 @@ REALIZATION="0"
 TIME_INDEX="-1"
 OUT_DIR=""
 OUT_DIR_SET=false
-LOG_FILE="$(python3 "$(dirname "${BASH_SOURCE[0]}")/EA_EM_config.py" --output-root)/run_log.csv"
+OUTPUT_ROOT_DIR="$(python3 "$(dirname "${BASH_SOURCE[0]}")/EA_EM_config.py" --output-root)"
+LOG_FILE=""                          # empty = both run_log.csv and run_log_synthetic.csv
 VENV_PATH=""
 PYTHON="python3"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -72,7 +73,8 @@ Selecting runs to compare (give --ids and/or --reports; at least one required):
                           this script expands them, not your shell).
                           Combine with --ids: --ids entries come first.
       --log-file PATH     Path to the run-log CSV written by
-                          run_pipeline.py (default: ${LOG_FILE}).
+                          run_pipeline.py (default: both
+                          ${OUTPUT_ROOT_DIR}/run_log.csv and run_log_synthetic.csv).
                           Only used when --ids is given.
 
 Labelling and scoring:
@@ -259,14 +261,21 @@ done
 # --list: show recent run_ids from the log, then exit
 # ---------------------------------------------------------------------------
 if ${LIST_ONLY}; then
-    [[ -f "${LOG_FILE}" ]] || die "Run-log CSV not found: ${LOG_FILE}  (pass --log-file, or run run_pipeline.py at least once first)"
-    log "Recent runs in ${LOG_FILE}:"
-    # Portable CSV -> tab-separated preview (avoids depending on the
-    # optional 'column' utility). Shows header + last 20 data rows.
-    # (head/tail each read the file directly -- piping one into the
-    # other off a single stream can silently drop rows to head's
-    # internal read buffer.)
-    { head -n 1 "${LOG_FILE}"; tail -n +2 "${LOG_FILE}" | tail -n 20; } | awk -F, 'BEGIN{OFS="\t"} {$1=$1; print}'
+    if [[ -n "${LOG_FILE}" ]]; then LIST_LOGS=("${LOG_FILE}")
+    else LIST_LOGS=("${OUTPUT_ROOT_DIR}/run_log.csv" "${OUTPUT_ROOT_DIR}/run_log_synthetic.csv"); fi
+    FOUND=false
+    for LF in "${LIST_LOGS[@]}"; do
+        [[ -f "${LF}" ]] || continue
+        FOUND=true
+        log "Recent runs in ${LF}:"
+        # Portable CSV -> tab-separated preview (avoids depending on the
+        # optional 'column' utility). Shows header + last 20 data rows.
+        # (head/tail each read the file directly -- piping one into the
+        # other off a single stream can silently drop rows to head's
+        # internal read buffer.)
+        { head -n 1 "${LF}"; tail -n +2 "${LF}" | tail -n 20; } | awk -F, 'BEGIN{OFS="\t"} {$1=$1; print}'
+    done
+    ${FOUND} || die "No run-log CSV found in ${OUTPUT_ROOT_DIR}  (pass --log-file, or run run_pipeline.py at least once first)"
     exit 0
 fi
 
@@ -322,10 +331,12 @@ fi
 [[ ${#REPORTS[@]} -gt 0 ]] && log "  by report : ${REPORTS[*]}"
 [[ ${#POSITION[@]} -gt 0 ]] && log "  truth comparison @ position: ${POSITION[*]}"
 
+LOG_FILE_ARGS=()
+[[ -n "${LOG_FILE}" ]] && LOG_FILE_ARGS=(--log-file "${LOG_FILE}")
 "${PYTHON}" "${COMPARE_SCRIPT}" \
     "${IDS_ARGS[@]+"${IDS_ARGS[@]}"}" \
     "${REPORTS_ARGS[@]+"${REPORTS_ARGS[@]}"}" \
-    --log-file "${LOG_FILE}" \
+    "${LOG_FILE_ARGS[@]+"${LOG_FILE_ARGS[@]}"}" \
     "${LABELS_ARGS[@]+"${LABELS_ARGS[@]}"}" \
     "${SCORING_ARGS[@]+"${SCORING_ARGS[@]}"}" \
     "${OUTPUT_DIRS_ARGS[@]+"${OUTPUT_DIRS_ARGS[@]}"}" \

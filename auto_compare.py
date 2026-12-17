@@ -36,6 +36,7 @@ from EA_EM_config import OUTPUT_ROOT
 from run_log import RunLog
 
 SHARED_LOG = os.path.join(OUTPUT_ROOT, "run_log.csv")
+SYNTHETIC_LOG = os.path.join(OUTPUT_ROOT, "run_log_synthetic.csv")    # synthetic mirror runs (run_log.py)
 SWC_LOG = os.path.join(OUTPUT_ROOT, "run_log_swc_study.csv")
 SWC_PREFIX = "swcstudy_"
 FAILED = {"FAIL", "FAILED", "ERROR"}
@@ -44,7 +45,7 @@ MAX_RUNS = 12                       # more than this makes unreadable bar charts
 PRESETS = {
     "swc": dict(log=SWC_LOG, match=[SWC_PREFIX + "*"], position=("8", "0"), tag="swc_design_study/auto"),
     # scenarios written by generate_synthetic_real_mirror.py and the hyp* scripts
-    "mirror": dict(log=SHARED_LOG,
+    "mirror": dict(log=SYNTHETIC_LOG,
                    match=["mfc2_real_synthetic_mirror*", "real_study_*", "real_tv_*", "real_bw_sweep*"],
                    position=None, tag="mirror/auto"),
 }

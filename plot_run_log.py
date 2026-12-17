@@ -68,6 +68,7 @@ from rmse_context import RSR_BANDS, parse_rmse, rating_from_rsr  # noqa: E402
 from run_log import RunLog, infer_study_type  # noqa: E402
 
 SHARED_LOG = os.path.join(OUTPUT_ROOT, "run_log.csv")
+SYNTHETIC_LOG = os.path.join(OUTPUT_ROOT, "run_log_synthetic.csv")    # synthetic runs (run_log.py)
 DEFAULT_OUT = os.path.join("comparison_output", "run_log_plots")
 FAILED = {"FAIL", "FAILED", "ERROR"}
 MAX_COMPARE = 12                                  # compare_scenarios gets unreadable above this
@@ -83,7 +84,7 @@ def _num(value) -> float:
     return parse_rmse(value)
 
 
-def load_rows(log_path: str) -> list[dict]:
+def load_rows(log_path: "str | list[str]") -> list[dict]:
     """Rows of the log with numeric columns parsed and ``study_type`` / ``rmse_pct`` filled in
     when the log predates them (the file itself is not modified)."""
     out = []
@@ -545,7 +546,8 @@ def plot_study(study: str, rows: list[dict], out_root: str, figures: bool = Fals
     return files
 
 
-def compare_study(study: str, rows: list[dict], log_path: str, out_root: str, dry_run: bool = False) -> int:
+def compare_study(study: str, rows: list[dict], log_path: "str | list[str]", out_root: str,
+                  dry_run: bool = False) -> int:
     """Run compare_scenarios.py on the latest run of each scenario of the study."""
     latest = latest_per_scenario(rows)
     if len(latest) < 2:
@@ -556,7 +558,7 @@ def compare_study(study: str, rows: list[dict], log_path: str, out_root: str, dr
               f"figure; use auto_compare.py with filters. Skipped.")
         return 0
     cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "compare_scenarios.py"),
-           "--log-file", log_path, "--ids", *[r["run_id"] for r in latest.values()],
+           "--log-file", *([log_path] if isinstance(log_path, str) else log_path), "--ids", *[r["run_id"] for r in latest.values()],
            "--labels", *latest.keys(), "--out-dir", os.path.join(out_root, study, "compare_scenarios")]
     print("[plot_run_log] " + " ".join(cmd))
     return 0 if dry_run else subprocess.call(cmd)
@@ -566,7 +568,8 @@ def compare_study(study: str, rows: list[dict], log_path: str, out_root: str, dr
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--log-file", default=SHARED_LOG, help="run-log CSV (default: %(default)s)")
+    ap.add_argument("--log-file", nargs="+", default=None,
+                    help=f"run-log CSV(s) (default: {SHARED_LOG} and {SYNTHETIC_LOG} when they exist)")
     ap.add_argument("--study-type", nargs="+", help="only these study types (default: all in the log)")
     ap.add_argument("--out-dir", default=DEFAULT_OUT)
     ap.add_argument("--list", action="store_true", help="print the runs per study type and exit")
@@ -580,11 +583,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="with --compare: print the commands only")
     a = ap.parse_args(argv)
 
-    if not os.path.isfile(a.log_file):
-        print(f"[plot_run_log] run log not found: {a.log_file}", file=sys.stderr)
+    a.log_file = [p for p in (a.log_file or [SHARED_LOG, SYNTHETIC_LOG]) if os.path.isfile(p)]
+    if not a.log_file:
+        print("[plot_run_log] run log not found (pass --log-file)", file=sys.stderr)
         return 2
     if a.upgrade:
-        RunLog(a.log_file).ensure_schema()
+        for p in a.log_file:
+            RunLog(p).ensure_schema()
     groups = group_by_study(load_rows(a.log_file))
     if a.study_type:
         unknown = [s for s in a.study_type if s not in groups]

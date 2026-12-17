@@ -1,6 +1,7 @@
 """Run bookkeeping: the shared run-log CSV and the per-run ``run_manifest.json``.
 
-RunLog(path)                      the shared CSV, one row per pipeline run
+RunLog(path)                      the run-log CSV, one row per pipeline run: mfc2_outputs/run_log.csv for field
+                                  data, run_log_synthetic.csv for synthetic runs (default_run_log)
     .append(row)                  add a row (never raises: housekeeping must not stop a run)
     .rows()                       all rows, oldest first, as dicts of str
     .by_id(run_id)                the row with this run_id (or None)
@@ -29,6 +30,21 @@ import re
 import subprocess
 
 DEFAULT_RUN_LOG = OUTPUT_ROOT + "/run_log.csv"
+#: Synthetic runs (data_source 'synthetic', or a synthetic MIRROR = real-data loader with a ground_truth_dir)
+#: are logged here instead, so they never mix with the field-data runs of run_log.csv.
+SYNTHETIC_RUN_LOG = OUTPUT_ROOT + "/run_log_synthetic.csv"
+#: What the readers search when no log is named: both logs (missing files are skipped).
+ALL_RUN_LOGS = (DEFAULT_RUN_LOG, SYNTHETIC_RUN_LOG)
+
+
+def is_synthetic_run(data_source: str | None, ground_truth_dir: str | None = None) -> bool:
+    """True for a synthetic run: ``data_source == 'synthetic'`` or a synthetic mirror (``ground_truth_dir`` set)."""
+    return str(data_source or "").lower() == "synthetic" or bool(ground_truth_dir)
+
+
+def default_run_log(synthetic: bool) -> str:
+    """The log a run writes to when no ``--log-file`` is given."""
+    return SYNTHETIC_RUN_LOG if synthetic else DEFAULT_RUN_LOG
 
 RUN_LOG_COLUMNS = [
     "run_id", "timestamp", "scenario", "mode", "data_source", "status",
@@ -75,10 +91,15 @@ MANIFEST_SCHEMA_VERSION = 1
 
 
 class RunLog:
-    """The shared run-log CSV (one row per run, all scenarios)."""
+    """The run-log CSV (one row per run, all scenarios).
 
-    def __init__(self, path: str = DEFAULT_RUN_LOG) -> None:
-        self.path = path
+    ``path`` may also be a list of logs (e.g. ``ALL_RUN_LOGS``) for READING: ``rows()`` then merges them by
+    timestamp; ``append`` / ``ensure_schema`` act on the first one only.
+    """
+
+    def __init__(self, path: "str | list[str] | tuple[str, ...]" = DEFAULT_RUN_LOG) -> None:
+        self.paths = [path] if isinstance(path, (str, os.PathLike)) else list(path)
+        self.path = self.paths[0]
 
     def append(self, row: dict) -> bool:
         """Append one row (header written on first use). Returns False on failure."""
@@ -148,11 +169,15 @@ class RunLog:
             return False
 
     def rows(self) -> list[dict]:
-        """All rows, oldest first (empty list when the file does not exist)."""
-        if not os.path.isfile(self.path):
-            return []
-        with open(self.path, newline="", encoding="utf-8") as f:
-            return list(csv.DictReader(f))
+        """All rows, oldest first (empty list when no file exists). Several logs are merged by timestamp."""
+        out = []
+        for p in self.paths:
+            if os.path.isfile(p):
+                with open(p, newline="", encoding="utf-8") as f:
+                    out += list(csv.DictReader(f))
+        if len(self.paths) > 1:
+            out.sort(key=lambda r: str(r.get("timestamp") or ""))      # stable: same-time rows keep file order
+        return out
 
     def by_id(self, run_id: str) -> dict | None:
         for r in reversed(self.rows()):
@@ -230,15 +255,17 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Query the shared run-log CSV.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     up = sub.add_parser("upgrade", help="add the study_type / rmse_* columns to an existing log")
-    up.add_argument("--log", default=DEFAULT_RUN_LOG)
+    up.add_argument("--log", nargs="+", default=list(ALL_RUN_LOGS))
     lt = sub.add_parser("latest", help="field of the most recent run of a scenario")
     lt.add_argument("scenario")
-    lt.add_argument("--log", default=DEFAULT_RUN_LOG)
+    lt.add_argument("--log", nargs="+", default=list(ALL_RUN_LOGS),
+                    help="run log(s) to search (default: run_log.csv and run_log_synthetic.csv)")
     lt.add_argument("--field", default="run_id", choices=RUN_LOG_COLUMNS)
     lt.add_argument("--status", default=None)
     a = ap.parse_args()
     if a.cmd == "upgrade":
-        print("upgraded" if RunLog(a.log).ensure_schema() else "already up to date (or no log)")
+        done = [RunLog(p).ensure_schema() for p in a.log]
+        print("upgraded" if any(done) else "already up to date (or no log)")
         raise SystemExit(0)
     row = RunLog(a.log).latest(scenario=a.scenario, status=a.status)
     print(row.get(a.field, "") if row else "")

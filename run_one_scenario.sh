@@ -280,7 +280,9 @@ Inversion options (override the scenario JSON's param_grid / gamma):
                           '*_calibrate' run folder. Default: newest
                           '*_calibrate' run under the scenario's output_dir.
       --log-file PATH     Shared run-log CSV that gets one row per run.
-                          Default: mfc2_outputs/run_log.csv.
+                          Default: mfc2_outputs/run_log.csv for field data,
+                          mfc2_outputs/run_log_synthetic.csv for synthetic
+                          scenarios and synthetic mirrors.
       --em-njobs {auto,N} Step 1 speed: cores per EM inversion task (points of
                           one task split across cores). Default auto: only
                           when there are fewer tasks than cores (typically
