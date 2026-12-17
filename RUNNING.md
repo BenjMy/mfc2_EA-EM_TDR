@@ -81,8 +81,9 @@ Or let a hypothesis script chain both: `--stage both`.
 ## 4. The synthetic truth (theta and Waxman-Smits parameters, xy and xz)
 
 Drawn automatically in Step 0 of every run on the mirror (its JSON has `ground_truth_dir`):
-`mfc2_outputs/<scenario>/<run folder>/truth/` with `truth_xy.png`, `truth_xz.png` (theta, sigma_s)
-and `truth_ws_params.png` (a, m, sigma_w, sigma_s). Only `sigma_s` varies in space; `a`, `m`,
+`mfc2_outputs/<scenario>/<run folder>/truth/` with `truth_t<t>_L<L>.png` (theta, EC, sigma_s, noise; per
+survey and layer, same style as `maps/map_*`), `truth_ws_L<L>.png` (a, m, sigma_w, sigma_s, C) and
+`truth_xz.png` (vertical section). Only `sigma_s` varies in space; `a`, `m`,
 `sigma_w` are constant (flat panels). To draw them without running anything:
 
 ```bash

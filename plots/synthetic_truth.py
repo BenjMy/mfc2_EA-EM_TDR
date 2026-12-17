@@ -3,9 +3,14 @@
 ``plot_truth_maps(gt_dir, out_dir, ...)`` writes, from the ``ground_truth/`` folder made by
 ``generate_synthetic_real_mirror.py``:
 
-* ``truth_xy.png``         plan view: theta (two surveys) and sigma_s, one row per layer
-* ``truth_xz.png``         vertical section: theta (two surveys) and sigma_s
-* ``truth_ws_params.png``  ALL four Waxman-Smits parameters (a, m, sigma_w, sigma_s), plan view
+* ``truth_t<t>_L<L>.png``  per survey t (0-based, as the run's maps/map_*_t<t>_L<L>.png) and layer L, in the
+                           one figure style of ``unified_maps.py`` (square markers on the EM points, TDR
+                           triangles): (a) true theta (b) true EC (c) true sigma_s (d) theta change since
+                           survey 0 (e) TDR noise = noisy theta - theta (f) ec_det - ec_true
+* ``truth_ws_L<L>.png``    the four Waxman-Smits parameters of layer L + C = a / (sigma_w + sigma_s)
+* ``truth_xz.png``         vertical section: theta (two surveys) and sigma_s (gridded, kept as it was)
+
+The plan-view figures read the saved ``ground_truth/em_epoch*_*.npy`` at the EM points (no regridding).
 
 Truth of the mirror: theta = fixed smooth spatial pattern + depth trend + a uniform seasonal
 offset (so the pattern is the same on every date); a, m, sigma_w are constant in space and
@@ -43,7 +48,8 @@ def _gen():
 # Reading the saved truth
 # ---------------------------------------------------------------------------
 def load_epochs(gt_dir: str) -> list[dict]:
-    """One dict per EM survey: raw index, ISO date, saved xy / theta / sigma_s, depths0."""
+    """One dict per EM survey: raw index, ISO date, saved xy / theta / sigma_s, depths0 (+ theta_noisy, ec_true,
+    ec_det, sigma_w when saved)."""
     out = []
     for f in sorted(glob.glob(os.path.join(gt_dir, "em_epoch*_xy.npy"))):
         m = re.match(r"em_epoch(\d+)_(\d{4}-\d{2}-\d{2})_xy\.npy$", os.path.basename(f))
@@ -54,6 +60,10 @@ def load_epochs(gt_dir: str) -> list[dict]:
                     "xy": np.load(f), "theta": np.load(stem + "_theta.npy"),
                     "sigma_s": np.load(stem + "_ws_sigma_s.npy"),
                     "depths": np.load(stem + "_depths.npy")})
+        for key, suffix in (("theta_noisy", "theta_noisy"), ("ec_true", "ec_true"), ("ec_det", "ec_det"),
+                            ("sigma_w", "ws_sigma_w")):
+            if os.path.isfile(f"{stem}_{suffix}.npy"):
+                out[-1][key] = np.load(f"{stem}_{suffix}.npy")
     if not out:
         raise SystemExit(f"no em_epoch*_xy.npy in {gt_dir}: generate the mirror first "
                          "(python generate_synthetic_real_mirror.py --help)")
@@ -141,53 +151,6 @@ def sigma_range(smin: float, smax: float) -> tuple[float, float]:
 # ---------------------------------------------------------------------------
 # Figures
 # ---------------------------------------------------------------------------
-def fig_xy(epochs_sel, depths, ws_mode, stations, out, nx, ny):
-    gen = _gen()
-    x0, x1, y0, y1 = gen._X0, gen._X1, gen._Y0, gen._Y1
-    xs, ys = np.linspace(x0, x1, nx), np.linspace(y0, y1, ny)
-    X, Y = np.meshgrid(xs, ys)
-    nl = len(depths) + 1
-    th = {(e["idx"], l): gen.theta_truth_deterministic(X, Y, l, e["date"])
-          for e in epochs_sel for l in range(nl)}
-    sg = {l: gen.ws_sigma_s_truth(X, Y, l) for l in range(nl)}
-    tmin, tmax = min(v.min() for v in th.values()), max(v.max() for v in th.values())
-    smin, smax = min(v.min() for v in sg.values()), max(v.max() for v in sg.values())
-    smin, smax = sigma_range(smin, smax)
-
-    ncol = len(epochs_sel) + 1
-    fig, axes = plt.subplots(nl, ncol, figsize=(3.6 * ncol, 3.1 * nl), squeeze=False, sharex=True, sharey=True)
-    labels = layer_labels(depths)
-    ext = [0, x1 - x0, 0, y1 - y0]
-    for l in range(nl):
-        for c, e in enumerate(epochs_sel):
-            ax = axes[l, c]
-            im_t = ax.imshow(th[(e["idx"], l)], origin="lower", extent=ext, vmin=tmin, vmax=tmax,
-                             cmap=THETA_CMAP, aspect="equal")
-            fp = footprint(e["idx"])
-            if fp:
-                ax.plot([fp[0] - x0, fp[1] - x0, fp[1] - x0, fp[0] - x0, fp[0] - x0],
-                        [fp[2] - y0, fp[2] - y0, fp[3] - y0, fp[3] - y0, fp[2] - y0], "k--", lw=0.8)
-            if l == 0:
-                ax.set_title(f"theta, survey {e['idx']} ({e['date']})", fontsize=10)
-        ax = axes[l, -1]
-        im_s = ax.imshow(sg[l], origin="lower", extent=ext, vmin=smin, vmax=smax, cmap=SIGMA_CMAP, aspect="equal")
-        if l == 0:
-            ax.set_title("sigma_s truth [mS/m]", fontsize=10)
-        axes[l, 0].set_ylabel(f"{labels[l]}\ny - y0 [m]")
-    for ax in axes.ravel():
-        if stations is not None:
-            ax.plot(stations[:, 0] - x0, stations[:, 1] - y0, "k^", ms=3.5, mfc="w", mew=0.7)
-    for ax in axes[-1]:
-        ax.set_xlabel("x - x0 [m]")
-    fig.colorbar(im_t, ax=axes[:, :-1], shrink=0.8, pad=0.02, label="theta [m3/m3]")
-    fig.colorbar(im_s, ax=axes[:, -1], shrink=0.8, pad=0.02, label="sigma_s [mS/m]")
-    fig.suptitle("Synthetic mirror: TRUTH, plan view (dashed = EM footprint of the survey, "
-                 "triangles = TDR stations)\n" + ws_text(ws_mode), fontsize=9)
-    fig.savefig(out, dpi=150, bbox_inches="tight")
-    plt.close(fig)
-    return out
-
-
 def fig_xz(epochs_sel, depths, ws_mode, stations, y_sec, band, zmax, out, nx, nz):
     gen = _gen()
     x0, x1 = gen._X0, gen._X1
@@ -238,57 +201,96 @@ def fig_xz(epochs_sel, depths, ws_mode, stations, y_sec, band, zmax, out, nx, nz
 
 
 
-def fig_ws_params(ws_mode, depths, stations, out, nx, ny):
-    """All four Waxman-Smits parameters (a, m, sigma_w, sigma_s), plan view, one row per layer.
-    a, m, sigma_w are constant in the mirror (flat panels, value in the title); sigma_s may vary."""
+def _lim(*arrays, lo=2, hi=98):
+    v = np.concatenate([np.ravel(a)[np.isfinite(np.ravel(a))] for a in arrays if a is not None])
+    if not v.size:
+        return None, None
+    a, b = np.percentile(v, [lo, hi])
+    return (float(a), float(b)) if b > a else (float(a) - 1e-6, float(b) + 1e-6)
+
+
+def _sym(a):
+    v = np.abs(np.ravel(a)[np.isfinite(np.ravel(a))])
+    r = float(np.percentile(v, 98)) if v.size else 0.0
+    return -max(r, 1e-6), max(r, 1e-6)
+
+
+def fig_unified_epoch_layer(eps: list[dict], t: int, layer: int, stations, out: str) -> str:
+    """truth_t<t>_L<L>.png in the unified_maps.py style (see the module docstring)."""
+    import unified_maps as um
+    e, e0 = eps[t], eps[0]
+    xy = e["xy"]
+    th = 100.0 * e["theta"][:, layer]
+    th_all = [100.0 * x["theta"][:, layer] for x in eps]
+    lo, hi = _lim(*th_all)
+    ch = [dict(title=f"TRUTH: theta of layer {layer}", vals=th, cmap="viridis", vmin=lo, vmax=hi, label=um.THETA_UNIT)]
+    ec = e.get("ec_true")
+    if ec is not None:
+        elo, ehi = _lim(*[x["ec_true"][:, layer] for x in eps if "ec_true" in x])
+        ch.append(dict(title=f"TRUTH: EC of layer {layer} (ec_true)", vals=ec[:, layer], cmap="viridis",
+                       vmin=elo, vmax=ehi, label="mS/m"))
+    else:
+        ch.append(dict(title="(no ec_true saved)", vals=np.full(len(xy), np.nan)))
+    ss = e["sigma_s"][:, layer]
+    slo, shi = sigma_range(float(np.nanmin(ss)), float(np.nanmax(ss)))
+    ch.append(dict(title=f"TRUTH: sigma_s of layer {layer}", vals=ss, cmap="YlOrBr", vmin=slo, vmax=shi, label="mS/m"))
+    # theta change since survey 0: the saved EM points are the same set (checked), else nearest point
+    if len(e0["xy"]) == len(xy) and np.allclose(e0["xy"], xy):
+        th0 = 100.0 * e0["theta"][:, layer]
+    else:
+        nn = np.array([np.hypot(e0["xy"][:, 0] - a, e0["xy"][:, 1] - b).argmin() for a, b in xy])
+        th0 = 100.0 * e0["theta"][nn, layer]
+    d = th - th0
+    ch.append(dict(title=f"theta change since survey 0 (mean {np.nanmean(d):+.2f} {um.THETA_UNIT})", vals=d,
+                   cmap="RdBu", **dict(zip(("vmin", "vmax"), _sym(d))), label=um.THETA_UNIT))
+    if "theta_noisy" in e:
+        n = 100.0 * e["theta_noisy"][:, layer] - th
+        ch.append(dict(title=f"noisy - true theta (std {np.nanstd(n):.2f} {um.THETA_UNIT})", vals=n, cmap="RdBu_r",
+                       **dict(zip(("vmin", "vmax"), _sym(n))), label=um.THETA_UNIT))
+    if "ec_det" in e and ec is not None:
+        de = e["ec_det"][:, layer] - ec[:, layer]
+        ch.append(dict(title="ec_det - ec_true (EC noise)", vals=de, cmap="RdBu_r",
+                       **dict(zip(("vmin", "vmax"), _sym(de))), label="mS/m"))
+    return um.draw_channels(xy[:, 0], xy[:, 1], ch,
+                            f"Synthetic mirror TRUTH -- survey t{t} (epoch {e['idx']}, {e['date']}), layer {layer}",
+                            out, stations=stations)
+
+
+def fig_unified_ws(eps: list[dict], layer: int, stations, out: str) -> str:
+    """truth_ws_L<L>.png: a, m, sigma_w, sigma_s and C = a / (sigma_w + sigma_s) of layer L (first survey; the WS
+    truth does not change in time)."""
+    import unified_maps as um
     gen = _gen()
-    x0, x1, y0, y1 = gen._X0, gen._X1, gen._Y0, gen._Y1
-    X, Y = np.meshgrid(np.linspace(x0, x1, nx), np.linspace(y0, y1, ny))
-    nl = len(depths) + 1
-    names = [("a", "a [-]"), ("m", "m [-]"), ("sigma_w", "sigma_w [mS/m]"), ("sigma_s", "sigma_s [mS/m]")]
-
-    def field(key, l):
-        if key == "sigma_s":
-            return gen.ws_sigma_s_truth(X, Y, l)
-        return np.full_like(X, {"a": gen.WS_A, "m": gen.WS_M, "sigma_w": gen.WS_SIGMA_W}[key])
-
-    fig, axes = plt.subplots(nl, 4, figsize=(3.4 * 4, 2.9 * nl), squeeze=False, sharex=True, sharey=True)
-    labels = layer_labels(depths)
-    ext = [0, x1 - x0, 0, y1 - y0]
-    for c, (key, label) in enumerate(names):
-        fields = [field(key, l) for l in range(nl)]
-        vmin, vmax = sigma_range(min(f.min() for f in fields), max(f.max() for f in fields))
-        const = max(f.max() for f in fields) - min(f.min() for f in fields) < 1e-9
-        for l in range(nl):
-            ax = axes[l, c]
-            im = ax.imshow(fields[l], origin="lower", extent=ext, vmin=vmin, vmax=vmax,
-                           cmap=SIGMA_CMAP, aspect="equal")
-            if stations is not None:
-                ax.plot(stations[:, 0] - x0, stations[:, 1] - y0, "k^", ms=3, mfc="w", mew=0.6)
-            if l == 0:
-                ax.set_title(f"{label}\n" + (f"constant = {fields[0].flat[0]:g}" if const else "varies in space"),
-                             fontsize=10)
-        fig.colorbar(im, ax=axes[:, c], shrink=0.8, pad=0.02)
-    for l in range(nl):
-        axes[l, 0].set_ylabel(f"{labels[l]}\ny - y0 [m]")
-    for ax in axes[-1]:
-        ax.set_xlabel("x - x0 [m]")
-    fig.suptitle("Synthetic mirror: TRUTH of the Waxman-Smits parameters (constant panels are flat by "
-                 f"construction;  sigma_s mode: '{ws_mode}')", fontsize=9)
-    fig.savefig(out, dpi=150, bbox_inches="tight")
-    plt.close(fig)
-    return out
+    e = eps[0]
+    n = len(e["xy"])
+    sw = e["sigma_w"][:, layer] if "sigma_w" in e else np.full(n, float(gen.WS_SIGMA_W))
+    ss = e["sigma_s"][:, layer]
+    vals = [("a [-]", np.full(n, float(gen.WS_A))), ("m [-]", np.full(n, float(gen.WS_M))),
+            ("sigma_w [mS/m]", sw), ("sigma_s [mS/m]", ss), ("C = a / (sigma_w + sigma_s)", gen.WS_A / (sw + ss))]
+    ch = []
+    for name, v in vals:
+        lo, hi = float(np.nanmin(v)), float(np.nanmax(v))
+        const = np.isclose(lo, hi)
+        if const:
+            lo, hi = lo - 0.1 * abs(lo) - 1e-12, hi + 0.1 * abs(hi) + 1e-12
+        ch.append(dict(title=f"TRUTH: {name}" + (f" (constant {v[0]:g})" if const else ""), vals=v, cmap="YlOrBr",
+                       vmin=lo, vmax=hi))
+    return um.draw_channels(e["xy"][:, 0], e["xy"][:, 1], ch,
+                            f"Synthetic mirror TRUTH -- Waxman-Smits parameters, layer {layer}", out,
+                            stations=stations)
 
 
 def plot_truth_maps(gt_dir: str, out_dir: str, coord_file: str | None = None,
                     epochs: list[int] | None = None, y_sec: float | None = None,
                     band: float = 15.0, zmax: float = 1.0, nx: int = 150, ny: int = 150,
                     log=print) -> list[str]:
-    """Write truth_xy.png, truth_xz.png and truth_ws_params.png into ``out_dir``; return the paths.
+    """Write truth_t<t>_L<L>.png (every survey and layer), truth_ws_L<L>.png and truth_xz.png into ``out_dir``;
+    return the paths.
 
     gt_dir     ``ground_truth/`` folder of the mirror
     coord_file TDR station coordinates (``Pos;x;y``) to overlay; None / missing = no overlay
-    epochs     survey indices (1-7) to draw; default the driest and the wettest
+    epochs     survey indices (1-7) of the truth_xz.png section; default the driest and the wettest
+               (the plan-view figures are drawn for every saved survey)
     y_sec      northing (m) of the xz section; default the field centre
     """
     gen = _gen()
@@ -306,12 +308,15 @@ def plot_truth_maps(gt_dir: str, out_dir: str, coord_file: str | None = None,
         stations = read_stations(coord_file) if coord_file else None
         y_use = y_sec if y_sec is not None else 0.5 * (gen._Y0 + gen._Y1)
         os.makedirs(out_dir, exist_ok=True)
-        paths = [
-            fig_xy(sel, depths, ws_mode, stations, os.path.join(out_dir, "truth_xy.png"), nx, ny),
-            fig_xz(sel, depths, ws_mode, stations, y_use, band, zmax, os.path.join(out_dir, "truth_xz.png"), nx, 200),
-            fig_ws_params(ws_mode, depths, stations, os.path.join(out_dir, "truth_ws_params.png"), nx, ny),
-        ]
-        log(f"[truth] surveys drawn: {[e['idx'] for e in sel]}")
+        n_layers = eps[0]["theta"].shape[1]
+        paths = [fig_unified_epoch_layer(eps, t, l, stations, os.path.join(out_dir, f"truth_t{t}_L{l}.png"))
+                 for t in range(len(eps)) for l in range(n_layers)]
+        paths += [fig_unified_ws(eps, l, stations, os.path.join(out_dir, f"truth_ws_L{l}.png"))
+                  for l in range(n_layers)]
+        paths.append(fig_xz(sel, depths, ws_mode, stations, y_use, band, zmax,
+                            os.path.join(out_dir, "truth_xz.png"), nx, 200))
+        log(f"[truth] plan view: {len(eps)} surveys x {n_layers} layers (unified style); "
+            f"truth_xz surveys: {[e['idx'] for e in sel]}")
         return paths
     finally:
         gen.configure_layers(keep[0])

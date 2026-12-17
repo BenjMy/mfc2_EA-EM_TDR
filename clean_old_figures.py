@@ -10,6 +10,7 @@ before that still hold the old figures, which are no longer updated and are easy
                                       (also the stage copies under swc_stages/)
   ws_params_xy_*.png, ws_params_xz_*.png
   initial_model_vs_true_ec_xz_*.png, initial_eca_vs_true_eca_*.png
+  truth/truth_xy.png, truth/truth_ws_params.png   (mirror truth, now truth_t<t>_L<L>.png / truth_ws_L<L>.png)
 
 Only 2-D runs are touched: a run folder is any folder with a ``run_manifest.json`` or a ``pipeline_report_*.md``;
 its mode is read from the manifest (``"mode": "2D"``). Without a manifest it counts as 2-D only when it holds a
@@ -34,6 +35,8 @@ OLD_PATTERNS = (
     "ws_params_xz_*.png",
     "initial_model_vs_true_ec_xz_*.png",
     "initial_eca_vs_true_eca_*.png",
+    "truth_xy.png",                     # truth/ of a synthetic mirror run (now truth_t<t>_L<L>.png)
+    "truth_ws_params.png",              # (now truth_ws_L<L>.png)
 )
 
 

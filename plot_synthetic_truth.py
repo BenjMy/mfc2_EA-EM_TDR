@@ -4,8 +4,9 @@
 plot_synthetic_truth.py -- stand-alone TRUTH maps of the synthetic mirror (the same figures the
 pipeline writes during a run when the scenario sets ``ground_truth_dir``).
 
-Writes ``truth_xy.png`` (theta, two surveys, and sigma_s), ``truth_xz.png`` (vertical section)
-and ``truth_ws_params.png`` (all of a, m, sigma_w, sigma_s). Details: ``plots/synthetic_truth.py``.
+Writes ``truth_t<t>_L<L>.png`` (theta, EC, sigma_s and noise of every survey and layer) and
+``truth_ws_L<L>.png`` (a, m, sigma_w, sigma_s, C) in the unified_maps.py style, plus ``truth_xz.png``
+(vertical section). Details: ``plots/synthetic_truth.py``.
 
 Usage
 -----
