@@ -746,6 +746,17 @@ python hyp3_localized_bandwidth.py --mirror rampB --bandwidths 10 20 30 50 80 12
 python run_all_hypotheses.py --mirror d0p225_wslens --only 4 --stage calibrate --keep-going       # MCMC vs L-BFGS-B
 ```
 
+Layer designs against their own truth (hyp1 `--truth`): by default every design (L2, L3, L4) is scored against the
+`--mirror` truth, averaged onto the design's layers. `--truth own` runs each design on a mirror generated with the design's
+own layering (found automatically: same `*_depths.npy`, same `truth_settings.json`); `--truth both` does both (scenarios
+`real_study_<design>_own_free<K>`, column `truth` in `hyp1_*_summary.csv`). A missing mirror stops the run and prints the
+`generate_synthetic_real_mirror.py` command that makes it:
+
+```bash
+python hyp1_layers_ws_freedom.py --mirror d0p225_wslens --truth both --dry-run      # prints the generate commands if needed
+python hyp1_layers_ws_freedom.py --mirror d0p225_wslens --truth both --stage both --keep-going --compare-all
+```
+
 Options worth knowing: `--layer0-prior tdr` (constrain the top-layer EC with the TDR; two layers, CS, fixed depth, TDR in both
 layers), `--ws-localized-min-gain 3` (keep the localized calibration only if the leave-one-probe-out sweep gains >= 3 % over the
 largest candidate, else global maps), `--mcmc-rep N` (default 500), `--em-method lbfgsb` (the old solver). hyp3's default
