@@ -89,3 +89,11 @@ def test_1d_arms_fix_depths(tmp_path):
     n = e3.scenario_names("hetero", 21, 2)
     for arm in ("free", "full", "pin_truth"):
         assert sl.load_scenario(n[arm], cfg).fixed_depths is True
+
+
+def test_instrument_setup_tags():
+    assert e3.instrument_setup("gem2", None, None) == {"args": [], "suffix": ""}
+    s = e3.instrument_setup("cmd6l", "both", 0.1)
+    assert s["args"] == ["--instrument", "cmd6l", "--orientation", "both", "--height", "0.1"]
+    assert s["suffix"] == "_6lHVh0p1"
+    assert e3.instrument_setup("cmd6l", None, None)["suffix"] == "_6lH"

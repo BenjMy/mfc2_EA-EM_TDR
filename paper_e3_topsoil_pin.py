@@ -29,6 +29,7 @@ data (*_ec_true.npy) and the noisy theta (*_theta_noisy.npy), nearest grid point
 
     python paper_e3_topsoil_pin.py --setup mirror --truths lens --seeds 1 --quick   # smoke test
     python paper_e3_topsoil_pin.py --setup mirror --keep-going                     # constant/lens/ramp x 3 seeds
+    python paper_e3_topsoil_pin.py --setup mirror --instrument cmd6l --orientation HCP --keep-going   # multi-coil 6L
 
 Success criterion of the paper (C3): pin_tdr beats free in layers 1-3 and sits between free and pin_truth.
 The layer-0 TDR prior (layer0_prior.py) is not an arm here: it needs 2 layers and TDR in both.
@@ -289,8 +290,30 @@ MIRROR_DEPTHS0 = [0.225]
 SHALLOW_TDR = [0.15]
 
 
+INSTRUMENT = {"args": [], "suffix": ""}     # set by main(): generator flags + tag suffix of the EMI instrument
+
+
+def instrument_setup(instrument: str, orientation: str | None, height: float | None) -> dict:
+    """Generator flags and tag suffix. gem2 at its default height = the real survey (suffix '').
+    cmd6l needs the multi-coil generator (em_instruments.py, PR 3). Same seed = same truth, so the
+    instruments are paired."""
+    args, suffix = [], ""
+    if instrument != "gem2" or orientation or height is not None:
+        args += ["--instrument", instrument]
+        suffix = "_6l" if instrument == "cmd6l" else "_gem2"
+    if orientation:
+        args += ["--orientation", orientation]
+        suffix += {"HCP": "H", "VCP": "V", "both": "HV"}[orientation]
+    elif instrument == "cmd6l":
+        suffix += "H"                                     # generator default orientation
+    if height is not None:
+        args += ["--height", str(height)]
+        suffix += "h" + f"{height:g}".replace(".", "p")
+    return {"args": args, "suffix": suffix}
+
+
 def mirror_tag(truth: str, seed: int) -> str:
-    return f"e3{truth}s{seed}"
+    return f"e3{truth}s{seed}" + INSTRUMENT["suffix"].replace("_", "-")
 
 
 def mirror_names(truth: str, seed: int) -> dict:
@@ -311,7 +334,7 @@ def generate_mirrors(truths, seeds, root, extra_gen, dry) -> list[str]:
                 continue
             cmd = [sys.executable, os.path.join(HERE, "generate_synthetic_real_mirror.py"), "--outdir", root,
                    "--tag", tag, "--seed", str(seed), "--depths0", *map(str, MIRROR_DEPTHS0),
-                   "--data-forward", "FSlin", *MIRROR_TRUTHS[truth], *extra_gen]
+                   "--data-forward", "FSlin", *MIRROR_TRUTHS[truth], *INSTRUMENT["args"], *extra_gen]
             print("[E3] $", " ".join(cmd), flush=True)
             if not dry:
                 subprocess.run(cmd, check=True, cwd=HERE)
@@ -438,6 +461,12 @@ def main(argv=None):
     ap.add_argument("--num-swc-positions", type=int, default=5, help="1d only")
     ap.add_argument("--mirror-root", default=os.path.join("mfc2_synthetic", "e3"),
                     help="mirror only: parent folder of the generated mirrors")
+    ap.add_argument("--instrument", choices=["gem2", "cmd6l"], default="gem2",
+                    help="mirror only: EMI instrument (cmd6l = CMD Mini-Explorer 6L, multi-coil)")
+    ap.add_argument("--orientation", choices=["HCP", "VCP", "both"], default=None,
+                    help="mirror only: coil orientation of the instrument (generator default HCP)")
+    ap.add_argument("--height", type=float, default=None,
+                    help="mirror only: instrument height [m] (generator default)")
     ap.add_argument("--gen-args", nargs=argparse.REMAINDER, default=[],
                     help="mirror only, LAST option: extra arguments for generate_synthetic_real_mirror.py")
     ap.add_argument("--quick", action="store_true", help="shrunk ensemble (smoke test, not a result)")
@@ -454,7 +483,8 @@ def main(argv=None):
         if bad:
             ap.error(f"unknown mirror truth(s) {bad}; choose from {list(MIRROR_TRUTHS)}")
         seeds = a.seeds or list(MIRROR_SEEDS)
-        out_dir = a.out_dir or os.path.join(HERE, "comparison_output", "paper_e3_mirror")
+        INSTRUMENT.update(instrument_setup(a.instrument, a.orientation, a.height))
+        out_dir = a.out_dir or os.path.join(HERE, "comparison_output", "paper_e3_mirror" + INSTRUMENT["suffix"])
         if not a.score_only:
             generate_mirrors(truths, seeds, a.mirror_root, a.gen_args, a.dry_run)
         config = write_mirror_config(truths, seeds, a.mirror_root, os.path.join(out_dir, "e3_scenarios.json"))
