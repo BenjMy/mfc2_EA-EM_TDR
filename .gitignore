@@ -14,3 +14,4 @@ __pycache__/
 *.pyc
 comparison_output/
 scoring.csv
+mfc2_synthetic/e3/
