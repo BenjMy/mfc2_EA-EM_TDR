@@ -29,7 +29,9 @@ import numpy as np
 import plot_map_vs_truth as pmv
 
 
-def _truth_on_grid(truth_dir: str, x, y, epoch: int, layer: int) -> dict:
+def _truth_on_grid(truth_dir: str, x, y, epoch: int, layer: int, depths0=None) -> dict:
+    """theta and sigma_w + sigma_s of the truth at the grid cells; averaged onto the run's layering ``depths0`` when
+    it differs from the mirror's (``plot_map_vs_truth.truth_layer_picker``)."""
     files = pmv._epoch_files(truth_dir, "xy")
     if not files:
         raise FileNotFoundError(f"no em_epoch*_xy.npy in '{truth_dir}' (is it a mirror's ground_truth/ folder?)")
@@ -38,10 +40,11 @@ def _truth_on_grid(truth_dir: str, x, y, epoch: int, layer: int) -> dict:
     stem = files[epoch][: -len("_xy.npy")]
     xy = np.load(files[epoch])
     nn = np.array([np.hypot(xy[:, 0] - a, xy[:, 1] - b).argmin() for a, b in zip(x, y)])
+    pick = pmv.truth_layer_picker(stem, layer, depths0)
 
     def get(suffix):
         p = f"{stem}_{suffix}.npy"
-        return np.load(p)[nn, layer] if os.path.exists(p) else None
+        return pick(np.load(p)[nn]) if os.path.exists(p) else None
 
     th = get("theta")
     if th is None:
@@ -76,7 +79,7 @@ def draw(output_model: str, truth_dir: str, epoch: int, layer: int, out: str, ma
     bw = load("ws_localized_bandwidth.npy")
     bw = float(np.ravel(bw)[0]) if bw is not None else None
     wp = load("ws_params.npy")                               # (layer, 4)
-    truth = _truth_on_grid(truth_dir, x, y, epoch, layer)
+    truth = _truth_on_grid(truth_dir, x, y, epoch, layer, pmv.run_depths0(output_model))
 
     valid = np.isfinite(th_glob)
     xs, ys = x - np.nanmin(x), y - np.nanmin(y)

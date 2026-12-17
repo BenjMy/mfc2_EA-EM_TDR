@@ -40,14 +40,15 @@ def load_run(path: str) -> dict:
                 pstd=None if ps is None else ps[0], x=np.asarray(ref["x"], float), y=np.asarray(ref["y"], float))
 
 
-def truth_arrays(truth_dir: str, x, y, n_t: int, n_l: int) -> tuple[np.ndarray, np.ndarray]:
-    """(ec_true, theta_det), each (time, point, layer) on the reference grid."""
+def truth_arrays(truth_dir: str, x, y, n_t: int, n_l: int, depths0=None) -> tuple[np.ndarray, np.ndarray]:
+    """(ec_true, theta_det), each (time, point, layer) on the reference grid; averaged onto the run's layering
+    ``depths0`` when it differs from the mirror's."""
     ec = np.full((n_t, len(x), n_l), np.nan)
     th = np.full_like(ec, np.nan)
     for t in range(n_t):
         for L in range(n_l):
-            ec[t, :, L] = pmv.load_truth_on_grid(truth_dir, x, y, t, L)["ec"]
-            th[t, :, L] = pct._truth_on_grid(truth_dir, x, y, t, L)["theta"]
+            ec[t, :, L] = pmv.load_truth_on_grid(truth_dir, x, y, t, L, depths0)["ec"]
+            th[t, :, L] = pct._truth_on_grid(truth_dir, x, y, t, L, depths0)["theta"]
     return ec, th
 
 
@@ -63,7 +64,7 @@ def compare(runs: list[tuple[str, str]], truth_dir: str, out: str, n_boot: int =
         if len(r["x"]) != len(x) or r["ec"].shape != loaded[0][1]["ec"].shape:
             raise ValueError(f"run '{lab}' is not on the same reference grid / epochs / layers as '{loaded[0][0]}'")
     n_t, _, n_l = loaded[0][1]["ec"].shape
-    ec_t, th_t = truth_arrays(truth_dir, x, y, n_t, n_l)
+    ec_t, th_t = truth_arrays(truth_dir, x, y, n_t, n_l, pmv.run_depths0(runs[0][1]))
     entries = []
     for lab, r in loaded:
         entries.append(dict(label=lab, th=r["th"], ec=r["ec"], pstd=r["pstd"]))

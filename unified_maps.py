@@ -171,7 +171,7 @@ def _title(run: dict, epoch: int, layer: int, what: str, labels=None) -> str:
 
 def _truth_theta(run: dict, epoch: int, layer: int):
     import plot_calibration_vs_truth as pct
-    return pct._truth_on_grid(run["truth_dir"], run["x"], run["y"], epoch, layer)
+    return pct._truth_on_grid(run["truth_dir"], run["x"], run["y"], epoch, layer, run["config"].get("depths0"))
 
 
 def _theta_std(run: dict, epoch: int, layer: int):
