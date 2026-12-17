@@ -21,6 +21,15 @@ noise draw stay fixed (global seed 42 in data_synthetic), so the spread is over 
     python paper_e3_topsoil_pin.py                                   # full: uniform + hetero x 5 seeds x 4 arms
     python paper_e3_topsoil_pin.py --score-only                      # re-score the latest runs
 
+--setup mirror (the GEM-2 version, main result): generates one real-layout mirror per truth and seed
+(generate_synthetic_real_mirror.py: 2 layers at 0.225 m, FSlin data, GEM-2 channels, 24 stations at 15/30 cm)
+and runs the same four arms on it: free = 15 cm TDR only (tdr_keep_depths), full = 15 + 30 cm. Truths:
+constant, lens, ramp (Waxman-Smits truth of the generator). Scored per layer against the EC that made the
+data (*_ec_true.npy) and the noisy theta (*_theta_noisy.npy), nearest grid point.
+
+    python paper_e3_topsoil_pin.py --setup mirror --truths lens --seeds 1 --quick   # smoke test
+    python paper_e3_topsoil_pin.py --setup mirror --keep-going                     # constant/lens/ramp x 3 seeds
+
 Success criterion of the paper (C3): pin_tdr beats free in layers 1-3 and sits between free and pin_truth.
 The layer-0 TDR prior (layer0_prior.py) is not an arm here: it needs 2 layers and TDR in both.
 """
@@ -71,6 +80,9 @@ def write_config(truths, seeds, k, out_json, base_config=None) -> str:
                     "extends": parent,
                     "description": f"E3 ({arm}, truth {truth}, ws_xy_seed {seed}) from '{parent}'.",
                     "ws_xy_seed": seed,
+                    # fixed interfaces: pinning layer 0 means nothing if its bottom can move
+                    # (first run, 2026-12-17: fitted interfaces drifted to [0.325, 0.6, 0.8])
+                    "fixed_depths": True,
                     "output_dir": f"{cfg.output_dir}_e3_s{seed}",
                     "cache_tag": f"{n[arm]}",
                 }
@@ -269,28 +281,205 @@ def _figure(summ, out_dir):
     plt.close(fig)
 
 
+# ---------------------------------------------------------------- GEM-2 mirror setup
+MIRROR_TRUTHS = {"constant": [], "lens": ["--ws-truth", "lens"],
+                 "ramp": ["--ws-truth", "ramp", "--ws-vary", "sigma_s", "sigma_w"]}
+MIRROR_SEEDS = (1, 2, 3)
+MIRROR_DEPTHS0 = [0.225]
+SHALLOW_TDR = [0.15]
+
+
+def mirror_tag(truth: str, seed: int) -> str:
+    return f"e3{truth}s{seed}"
+
+
+def mirror_names(truth: str, seed: int) -> dict:
+    base = f"mfc2_real_synthetic_mirror_{mirror_tag(truth, seed)}"
+    return {"base": base, "free": f"{base}_surface", "pin_truth": f"{base}_surface_pintruth",
+            "full": f"{base}_full", "pin_tdr": f"{base}_surface_pintdr"}
+
+
+def generate_mirrors(truths, seeds, root, extra_gen, dry) -> list[str]:
+    jsons = []
+    for truth in truths:
+        for seed in seeds:
+            tag = mirror_tag(truth, seed)
+            path = os.path.join(root, tag, f"mfc2_real_synthetic_mirror_{tag}.json")
+            jsons.append(path)
+            if os.path.exists(path):
+                print(f"[E3] mirror exists, reused: {path}")
+                continue
+            cmd = [sys.executable, os.path.join(HERE, "generate_synthetic_real_mirror.py"), "--outdir", root,
+                   "--tag", tag, "--seed", str(seed), "--depths0", *map(str, MIRROR_DEPTHS0),
+                   "--data-forward", "FSlin", *MIRROR_TRUTHS[truth], *extra_gen]
+            print("[E3] $", " ".join(cmd), flush=True)
+            if not dry:
+                subprocess.run(cmd, check=True, cwd=HERE)
+    return jsons
+
+
+def write_mirror_config(truths, seeds, root, out_json) -> str:
+    raw = {}
+    for truth in truths:
+        for seed in seeds:
+            tag = mirror_tag(truth, seed)
+            path = os.path.join(root, tag, f"mfc2_real_synthetic_mirror_{tag}.json")
+            if os.path.exists(path):
+                raw.update(json.load(open(path, encoding="utf-8")))
+            n = mirror_names(truth, seed)
+            if n["base"] not in raw:          # dry run before generation: placeholder so the plan prints
+                continue
+            out = raw[n["base"]]["output_dir"]
+            raw[n["free"]] = {"extends": n["base"], "tdr_keep_depths": SHALLOW_TDR,
+                              "allow_uncovered_horizons": True,
+                              "description": f"E3 free: {n['base']} with the 15 cm TDR only.",
+                              "output_dir": out + "_e3surface", "cache_tag": n["free"]}
+            raw[n["pin_truth"]] = {"extends": n["free"], "pin_layers": [True, False], "pin_source": "truth",
+                                   "description": f"E3 oracle: {n['free']} with layer 0 pinned to ec_true.",
+                                   "output_dir": out + "_e3pintruth", "cache_tag": n["pin_truth"]}
+            raw[n["full"]] = {"extends": n["base"],
+                              "description": f"E3 full: {n['base']} with the 15 and 30 cm TDR.",
+                              "output_dir": out + "_e3full", "cache_tag": n["full"]}
+    os.makedirs(os.path.dirname(os.path.abspath(out_json)), exist_ok=True)
+    json.dump(raw, open(out_json, "w", encoding="utf-8"), indent=2)
+    return out_json
+
+
+def run_all_mirror(truths, seeds, config, extra, dry=False, keep_going=False):
+    failed = []
+    for truth in truths:
+        for seed in seeds:
+            n = mirror_names(truth, seed)
+            steps = [("free", lambda: _pipeline(n["free"], config, extra, dry)),
+                     ("pin_tdr", lambda: _pin_tdr(n["free"], config, extra, dry)),
+                     ("pin_truth", lambda: _pipeline(n["pin_truth"], config, extra, dry)),
+                     ("full", lambda: _pipeline(n["full"], config, extra, dry))]
+            for arm, fn in steps:
+                try:
+                    fn()
+                except Exception as exc:                       # noqa: BLE001
+                    failed.append((truth, seed, arm, str(exc)))
+                    print(f"[E3][FAIL] {truth} s{seed} {arm}: {exc}", flush=True)
+                    if not keep_going:
+                        raise
+    return failed
+
+
+def score_run_mirror(run_dir: str, gt_dir: str) -> list[dict]:
+    """Per-layer RMSE / bias of the optimal EC and theta on the reference grid vs the mirror truth
+    (``*_ec_true.npy``, ``*_theta_noisy.npy``; nearest saved point; epochs in index order)."""
+    import mirror_truth
+    om = os.path.join(run_dir, "output_model")
+    ref = np.load(os.path.join(om, "reference_grid.npz"))
+    pts = np.column_stack([np.asarray(ref["x"], float), np.asarray(ref["y"], float)])
+    ec_p = np.load(os.path.join(om, "ec_optimal.npy"))
+    th_p = np.load(os.path.join(om, "theta_calc.npy"))
+    eps = sorted(mirror_truth._load_gt_epochs(gt_dir).items())
+    from scipy.spatial import cKDTree
+    ec_t, th_t = [], []
+    for idx, ep in eps:
+        stem = os.path.join(gt_dir, f"em_epoch{idx}_{ep['date']}")
+        _, nn = cKDTree(ep["xy"]).query(pts)
+        ec_t.append(mirror_truth.resample_layers(np.load(stem + "_ec_true.npy"), ep["depths"], MIRROR_DEPTHS0)[nn])
+        th_t.append(mirror_truth.resample_layers(np.load(stem + "_theta_noisy.npy"), ep["depths"],
+                                                 MIRROR_DEPTHS0)[nn])
+    ec_t, th_t = np.array(ec_t), np.array(th_t)
+    rows = []
+    for lay in range(ec_t.shape[-1]):
+        row = {"layer": lay}
+        for name, pred, truth, scale in (("ec", ec_p, ec_t, 1.0), ("theta", th_p, th_t, 100.0)):
+            nt = min(len(pred), len(truth))
+            e = (np.asarray(pred, float)[:nt, :, lay] - truth[:nt, :, lay]) * scale
+            e = e[np.isfinite(e)]
+            row[f"{name}_rmse"] = float(np.sqrt(np.mean(e ** 2))) if e.size else np.nan
+            row[f"{name}_bias"] = float(np.mean(e)) if e.size else np.nan
+        rows.append(row)
+    return rows
+
+
+def score_all_mirror(truths, seeds, config, out_dir) -> list[dict]:
+    import scenario_loader as sl
+    rows = []
+    for truth in truths:
+        for seed in seeds:
+            n = mirror_names(truth, seed)
+            try:
+                gt = sl.load_scenario(n["base"], config).ground_truth_dir
+            except Exception as exc:                           # noqa: BLE001
+                print(f"[E3][SCORE] {truth} s{seed}: {exc}"); continue
+            for arm in ARMS:
+                rd = _latest(n[arm], config) if arm != "pin_tdr" else _latest_pintdr(n["free"], config)
+                if rd is None or not os.path.isdir(os.path.join(rd, "output_model")):
+                    print(f"[E3][SCORE] missing run: {truth} s{seed} {arm}")
+                    continue
+                try:
+                    for r in score_run_mirror(rd, gt):
+                        rows.append({"truth": truth, "seed": seed, "arm": arm, "run_dir": rd, **r})
+                except (FileNotFoundError, KeyError) as exc:
+                    print(f"[E3][SCORE] {truth} s{seed} {arm}: {exc}")
+    os.makedirs(out_dir, exist_ok=True)
+    if rows:
+        with open(os.path.join(out_dir, "e3_runs.csv"), "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0]))
+            w.writeheader(); w.writerows(rows)
+    return rows
+
+
 # ---------------------------------------------------------------- CLI
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--truths", nargs="+", default=list(TRUTHS), choices=list(TRUTHS))
-    ap.add_argument("--seeds", nargs="+", type=int, default=list(DEFAULT_SEEDS))
-    ap.add_argument("--free-k", type=int, default=2, help="free Waxman-Smits parameters (default 2: sigma_s, m)")
-    ap.add_argument("--num-swc-positions", type=int, default=5)
+    ap.add_argument("--setup", choices=["1d", "mirror"], default="1d",
+                    help="1d: six-coil 1-D transect (supporting case); mirror: GEM-2 real-layout mirror (main)")
+    ap.add_argument("--truths", nargs="+", default=None,
+                    help=f"1d: {list(TRUTHS)}; mirror: {list(MIRROR_TRUTHS)} (default: all)")
+    ap.add_argument("--seeds", nargs="+", type=int, default=None,
+                    help=f"truth seeds (default 1d {list(DEFAULT_SEEDS)}, mirror {list(MIRROR_SEEDS)})")
+    ap.add_argument("--free-k", type=int, default=2, help="1d only: free Waxman-Smits parameters (default 2)")
+    ap.add_argument("--num-swc-positions", type=int, default=5, help="1d only")
+    ap.add_argument("--mirror-root", default=os.path.join("mfc2_synthetic", "e3"),
+                    help="mirror only: parent folder of the generated mirrors")
+    ap.add_argument("--gen-args", nargs=argparse.REMAINDER, default=[],
+                    help="mirror only, LAST option: extra arguments for generate_synthetic_real_mirror.py")
     ap.add_argument("--quick", action="store_true", help="shrunk ensemble (smoke test, not a result)")
-    ap.add_argument("--out-dir", default=os.path.join(HERE, "comparison_output", "paper_e3"))
+    ap.add_argument("--out-dir", default=None,
+                    help="default comparison_output/paper_e3 (1d) or comparison_output/paper_e3_mirror")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--score-only", action="store_true")
     ap.add_argument("--keep-going", action="store_true", help="continue after a failed run")
     a = ap.parse_args(argv)
-    config = write_config(a.truths, a.seeds, a.free_k, os.path.join(a.out_dir, "e3_scenarios.json"))
-    extra = ["--mode", "1d", "--num-swc-positions", str(a.num_swc_positions)] + (["--quick"] if a.quick else [])
+    quick = ["--quick"] if a.quick else []
+    if a.setup == "mirror":
+        truths = a.truths or list(MIRROR_TRUTHS)
+        bad = [t for t in truths if t not in MIRROR_TRUTHS]
+        if bad:
+            ap.error(f"unknown mirror truth(s) {bad}; choose from {list(MIRROR_TRUTHS)}")
+        seeds = a.seeds or list(MIRROR_SEEDS)
+        out_dir = a.out_dir or os.path.join(HERE, "comparison_output", "paper_e3_mirror")
+        if not a.score_only:
+            generate_mirrors(truths, seeds, a.mirror_root, a.gen_args, a.dry_run)
+        config = write_mirror_config(truths, seeds, a.mirror_root, os.path.join(out_dir, "e3_scenarios.json"))
+        extra = ["--data-source", "real", "--mode", "2d"] + quick
+        if not a.score_only:
+            for f in run_all_mirror(truths, seeds, config, extra, dry=a.dry_run, keep_going=a.keep_going):
+                print("[E3][FAILED]", *f)
+        if not a.dry_run:
+            summarise(score_all_mirror(truths, seeds, config, out_dir), out_dir)
+        return
+    truths = a.truths or list(TRUTHS)
+    bad = [t for t in truths if t not in TRUTHS]
+    if bad:
+        ap.error(f"unknown 1d truth(s) {bad}; choose from {list(TRUTHS)}")
+    seeds = a.seeds or list(DEFAULT_SEEDS)
+    out_dir = a.out_dir or os.path.join(HERE, "comparison_output", "paper_e3")
+    config = write_config(truths, seeds, a.free_k, os.path.join(out_dir, "e3_scenarios.json"))
+    extra = ["--mode", "1d", "--num-swc-positions", str(a.num_swc_positions)] + quick
     if not a.score_only:
-        failed = run_all(a.truths, a.seeds, a.free_k, config, extra, dry=a.dry_run, keep_going=a.keep_going)
+        failed = run_all(truths, seeds, a.free_k, config, extra, dry=a.dry_run, keep_going=a.keep_going)
         for f in failed:
             print("[E3][FAILED]", *f)
     if a.dry_run:
         return
-    summarise(score_all(a.truths, a.seeds, a.free_k, config, a.out_dir), a.out_dir)
+    summarise(score_all(truths, seeds, a.free_k, config, out_dir), out_dir)
 
 
 if __name__ == "__main__":

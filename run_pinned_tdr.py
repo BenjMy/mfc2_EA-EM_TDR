@@ -38,6 +38,9 @@ def build_pin_file(output_model_dir: str, horizon: int = 0, ec_bounds=None,
                    out_path: str | None = None) -> str:
     """Derive the pinned-horizon EC from a finished pass-1 ``output_model`` folder."""
     d = output_model_dir
+    if (os.path.exists(os.path.join(d, "reference_grid.npz"))
+            and not os.path.exists(os.path.join(d, "synthetic_x_coords.npy"))):
+        return build_pin_file_grid(d, horizon, ec_bounds, out_path)
     missing = [n for n in NEEDED if not os.path.exists(os.path.join(d, n + ".npy"))]
     if missing:
         raise FileNotFoundError(
@@ -59,6 +62,39 @@ def build_pin_file(output_model_dir: str, horizon: int = 0, ec_bounds=None,
     full[:, :, horizon] = ec
     out_path = out_path or os.path.join(d, PIN_FILE)
     np.save(out_path, full)
+    return out_path
+
+
+NEEDED_GRID = ("ws_params", "tdr_train_theta", "tdr_train_positions", "tdr_train_times",
+               "tdr_train_layers", "ec_optimal")
+
+
+def build_pin_file_grid(output_model_dir: str, horizon: int = 0, ec_bounds=None,
+                        out_path: str | None = None) -> str:
+    """Real-data branch (field data or a synthetic mirror): TDR positions index ``reference_grid.npz``.
+
+    Writes ``pin_ec_tdr.npz`` with ``xy`` (n_points, 2) and ``ec`` (n_time, n_points, n_layers; NaN
+    outside the pinned horizon). Pass 2 maps it onto each survey's own points (nearest point)."""
+    d = output_model_dir
+    missing = [n for n in NEEDED_GRID if not os.path.exists(os.path.join(d, n + ".npy"))]
+    if missing:
+        raise FileNotFoundError(f"{d} lacks {missing}: pass 1 must be a run made with this version.")
+    ld = lambda n: np.load(os.path.join(d, n + ".npy"))      # noqa: E731
+    params, layers = ld("ws_params"), ld("tdr_train_layers")
+    is_cal = os.path.join(d, "is_calibrated.npy")
+    if os.path.exists(is_cal) and not np.load(is_cal)[horizon]:
+        raise ValueError(f"horizon {horizon} is not calibrated: nothing to pin to TDR.")
+    ref = np.load(os.path.join(d, "reference_grid.npz"))
+    x, y = np.asarray(ref["x"], float), np.asarray(ref["y"], float)
+    n_time, n_layers = ld("ec_optimal").shape[0], params.shape[0]
+    sel = layers == horizon
+    ec = pin_from_tdr.derive_pin_ec(
+        ld("tdr_train_theta")[sel], ld("tdr_train_positions")[sel], params[horizon], x, point_y=y,
+        obs_times=ld("tdr_train_times")[sel], n_time=n_time, ec_bounds=ec_bounds)
+    full = np.full((n_time, len(x), n_layers), np.nan)
+    full[:, :, horizon] = ec
+    out_path = out_path or os.path.join(d, PIN_FILE.replace(".npy", ".npz"))
+    np.savez(out_path, xy=np.column_stack([x, y]), ec=full)
     return out_path
 
 

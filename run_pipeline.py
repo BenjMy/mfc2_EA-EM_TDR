@@ -1344,6 +1344,18 @@ def _is_timelapse(fnames) -> bool:
 _build_inversion_bnds = geometry_utils.build_inversion_bnds
 
 
+def pin_field_matrix(x, y, conds0, pin_field) -> np.ndarray:
+    """(n_points, n_layers) start / pinned EC: ``conds0`` everywhere, the pinned layers taken from the
+    nearest point of ``pin_field`` (dict xy (m, 2), ec (m, n_layers), layers [idx])."""
+    from scipy.spatial import cKDTree
+    pts = np.column_stack([np.asarray(x, float), np.asarray(y, float)])
+    _, nn = cKDTree(np.asarray(pin_field["xy"], float)).query(pts)
+    mat = np.tile(np.asarray(conds0, dtype=float), (len(pts), 1))
+    lay = list(pin_field["layers"])
+    mat[:, lay] = np.asarray(pin_field["ec"], float)[nn][:, lay]
+    return mat
+
+
 def _invert_single_worker(args) -> tuple[int, np.ndarray | None, np.ndarray | None, np.ndarray | None, str | None]:
     """
     Worker function executed in an isolated process space.
@@ -1435,6 +1447,13 @@ def _invert_single_worker(args) -> tuple[int, np.ndarray | None, np.ndarray | No
         # absent (default) -> all layers free, vector conds0, as before.
         _fixed_conds = invert_kwargs.get("fixed_conds")
         _conds0_matrix = invert_kwargs.get("conds0_matrix")
+        _pin_field = invert_kwargs.get("pin_field")
+        if _pin_field is not None:
+            # scattered pin field -> this survey's own points (nearest neighbour; after any
+            # point filtering, so the rows always match the survey)
+            _sdf = k.surveys[0].df
+            _conds0_matrix = pin_field_matrix(_sdf["x"].to_numpy(float), _sdf["y"].to_numpy(float),
+                                              conds0, _pin_field)
         _init_kwargs = {}
         if _fixed_conds is not None:
             _init_kwargs["fixedConds"] = [bool(f) for f in _fixed_conds]
@@ -1445,7 +1464,7 @@ def _invert_single_worker(args) -> tuple[int, np.ndarray | None, np.ndarray | No
 
         clean_kwargs = {key: v for key, v in invert_kwargs.items()
                         if key not in ("targetProjection", "em_unit", "drop_coils", "inversion_seed",
-                                       "fixed_conds", "conds0_matrix")}
+                                       "fixed_conds", "conds0_matrix", "pin_field")}
         k.invert(**clean_kwargs)
         models_arr = np.asarray(k.models[0])
         depths_arr = np.asarray(k.depths[0])
@@ -2146,6 +2165,13 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 em_subsample_cfg=EM_SUBSAMPLE,
                 quick=quick, quick_epochs=quick_epochs,
             )
+            _tdr_keep = getattr(cfg, "tdr_keep_depths", None) if cfg is not None else None
+            if _tdr_keep:
+                _n_obs0 = len(observations_list)
+                observations_list = [o for o in observations_list
+                                     if any(abs(float(o["depth"]) - d) < 1e-6 for d in _tdr_keep)]
+                reporter.log(f"[STEP 0] tdr_keep_depths={_tdr_keep}: kept {len(observations_list)} "
+                             f"of {_n_obs0} TDR observations.")
 
             # -----------------------------------------------------------------------
             # Fold the CRS classification/reprojection + em_unit sanity-check
@@ -2924,14 +2950,32 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             # conductivity grid is collapsed over pinned layers (identical
             # starts would only duplicate tasks).
             _pin_truth_ec = None
+            _pin_fields = None      # per epoch {"xy": (n, 2), "ec": (n, n_layers)}: mapped onto each survey's
+                                    # own points inside the worker (real-data branch / synthetic mirrors)
+            _gt_dir_pin = getattr(cfg, "ground_truth_dir", None) if cfg is not None else None
             if PIN_LAYERS is not None:
-                if PIN_SOURCE == "file":
+                if PIN_SOURCE == "file" and str(PIN_EC_FILE).endswith(".npz"):
+                    # scattered pin field: xy (n, 2) + ec (n_time, n, n_layers), e.g. run_pinned_tdr on a mirror
+                    if not os.path.exists(PIN_EC_FILE):
+                        raise FileNotFoundError(f"pin_source='file': pin_ec_file {PIN_EC_FILE!r} not found.")
+                    _z = np.load(PIN_EC_FILE)
+                    _pin_fields = [{"xy": _z["xy"], "ec": _z["ec"][min(t, _z["ec"].shape[0] - 1)]}
+                                   for t in range(len(EM_FNAMES) if timelapse else 1)]
+                    reporter.log(f"[PIN] pinned-layer EC field read from {PIN_EC_FILE} "
+                                 f"(ec shape {_z['ec'].shape}, nearest-point mapping per survey)")
+                elif PIN_SOURCE == "file":
                     # EC of the pinned layers from an .npy (e.g. TDR-derived, run_pinned_tdr.py)
                     if not PIN_EC_FILE or not os.path.exists(PIN_EC_FILE):
                         raise FileNotFoundError(f"pin_source='file': pin_ec_file {PIN_EC_FILE!r} not found.")
                     _pin_truth_ec = np.load(PIN_EC_FILE)
                     reporter.log(f"[PIN] pinned-layer EC read from {PIN_EC_FILE} "
                                  f"(shape {_pin_truth_ec.shape})")
+                elif data_source == "real" and _gt_dir_pin:
+                    # synthetic MIRROR oracle: the EC that generated the data (ground_truth/*_ec_true.npy)
+                    from mirror_truth import ec_true_fields
+                    _pin_fields = ec_true_fields(_gt_dir_pin, EM_FNAMES if timelapse else [EM_FNAMES], DEPTHS0)
+                    reporter.log(f"[PIN] mirror oracle: pinned-layer EC = ec_true from {_gt_dir_pin} "
+                                 f"({len(_pin_fields)} epoch(s), nearest-point mapping per survey)")
                 else:
                     if data_source != "synthetic":
                         raise ValueError("pin_layers with pin_source='truth' needs synthetic data "
@@ -2941,12 +2985,13 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                     if not os.path.exists(_ec_truth_path):
                         raise FileNotFoundError(f"pin_layers needs {_ec_truth_path} (written by Step 0).")
                     _pin_truth_ec = np.load(_ec_truth_path)[REALIZATION_INDEX]
-                if _pin_truth_ec.ndim == 2:
+                if _pin_truth_ec is not None and _pin_truth_ec.ndim == 2:
                     _pin_truth_ec = _pin_truth_ec[np.newaxis, ...]
                 _n_layers_pin = len(DEPTHS0) + 1
-                if _pin_truth_ec.shape[-1] != _n_layers_pin:
-                    raise ValueError(f"Truth EC has {_pin_truth_ec.shape[-1]} layers, "
-                                     f"expected {_n_layers_pin}.")
+                _pin_nl = (_pin_truth_ec.shape[-1] if _pin_truth_ec is not None
+                           else _pin_fields[0]["ec"].shape[-1])
+                if _pin_nl != _n_layers_pin:
+                    raise ValueError(f"Truth EC has {_pin_nl} layers, expected {_n_layers_pin}.")
                 _pinned_idx = [i for i, f in enumerate(PIN_LAYERS) if f]
                 _seen, _dedup = set(), []
                 for _cs in cond_sets:
@@ -3000,6 +3045,12 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                         _mat[:, _pinned_idx] = _truth_t[:, _pinned_idx]
                         invert_kwargs["fixed_conds"] = list(PIN_LAYERS)
                         invert_kwargs["conds0_matrix"] = _mat
+                    elif _pin_fields is not None:
+                        _pf = _pin_fields[min(t_idx, len(_pin_fields) - 1)]
+                        invert_kwargs["fixed_conds"] = list(PIN_LAYERS)
+                        invert_kwargs["pin_field"] = {"xy": np.asarray(_pf["xy"], float),
+                                                      "ec": np.asarray(_pf["ec"], float),
+                                                      "layers": list(_pinned_idx)}
                     tasks.append((global_task_idx, file_path, DEPTHS0, _conds0_task,
                                    fixed_depths_list, invert_kwargs))
                     task_meta[global_task_idx] = {

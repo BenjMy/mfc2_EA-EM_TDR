@@ -42,3 +42,50 @@ def test_score_run(tmp_path):
     assert np.isclose(rows[1]["ec_rmse"], 3.0) and np.isclose(rows[1]["ec_bias"], 3.0)
     assert np.isclose(rows[0]["ec_rmse"], 0.0)
     assert np.isclose(rows[2]["theta_rmse"], 2.0) and np.isclose(rows[2]["theta_bias"], -2.0)
+
+
+def test_pin_field_matrix_nearest():
+    import run_pipeline
+    pf = {"xy": np.array([[0.0, 0.0], [10.0, 0.0]]), "ec": np.array([[5.0, 50.0], [7.0, 70.0]]), "layers": [0]}
+    m = run_pipeline.pin_field_matrix([1.0, 9.0, 4.0], [0.0, 0.0, 0.0], [20.0, 30.0], pf)
+    assert np.allclose(m[:, 0], [5.0, 7.0, 5.0]) and np.allclose(m[:, 1], 30.0)
+
+
+def test_build_pin_file_grid(tmp_path):
+    import run_pinned_tdr
+    om = tmp_path / "output_model"
+    om.mkdir()
+    np.savez(om / "reference_grid.npz", x=np.array([0.0, 10.0, 20.0, 0.0]), y=np.array([0.0, 0.0, 0.0, 10.0]))
+    params = np.array([[0.5, 3.0, 500.0, 100.0], [0.5, 3.0, 500.0, 100.0]])
+    np.save(om / "ws_params.npy", params)
+    np.save(om / "tdr_train_theta.npy", np.array([0.2, 0.3, 0.25]))
+    np.save(om / "tdr_train_positions.npy", np.array([0, 2, 3]))
+    np.save(om / "tdr_train_times.npy", np.array([0, 0, 0]))
+    np.save(om / "tdr_train_layers.npy", np.array([0, 0, 0]))
+    np.save(om / "ec_optimal.npy", np.zeros((2, 4, 2)))
+    path = run_pinned_tdr.build_pin_file(str(om), horizon=0)
+    z = np.load(path)
+    assert path.endswith(".npz") and z["ec"].shape == (2, 4, 2) and z["xy"].shape == (4, 2)
+    expect = (500 + 100) * 0.2 ** 3 / 0.5
+    assert np.isclose(z["ec"][0, 0, 0], expect) and np.isnan(z["ec"][0, 0, 1])
+    assert np.allclose(z["ec"][1, :, 0], z["ec"][0, :, 0])     # epoch without TDR takes the nearest epoch
+
+
+def test_tdr_keep_depths_validated(tmp_path):
+    cfg = tmp_path / "c.json"
+    base = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                       "ensemble_scenarios.json")))
+    base["x_bad"] = {"extends": "1d_surface_tdr", "tdr_keep_depths": "0.15"}
+    base["x_ok"] = {"extends": "1d_surface_tdr", "tdr_keep_depths": [0.15]}
+    json.dump(base, open(cfg, "w"))
+    assert sl.load_scenario("x_ok", str(cfg)).tdr_keep_depths == [0.15]
+    import pytest
+    with pytest.raises(ValueError):
+        sl.load_scenario("x_bad", str(cfg))
+
+
+def test_1d_arms_fix_depths(tmp_path):
+    cfg = e3.write_config(["hetero"], [21], 2, str(tmp_path / "e3.json"))
+    n = e3.scenario_names("hetero", 21, 2)
+    for arm in ("free", "full", "pin_truth"):
+        assert sl.load_scenario(n[arm], cfg).fixed_depths is True
