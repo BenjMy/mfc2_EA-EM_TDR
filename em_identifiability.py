@@ -91,8 +91,17 @@ def main(argv=None) -> int:
     ap.add_argument("--depths0", nargs="+", type=float, required=True)
     ap.add_argument("--forward", nargs="+", default=["CS", "FSlin"])
     ap.add_argument("--ref-ec", type=float, default=50.0, help="homogeneous reference EC [mS/m] (default 50)")
-    ap.add_argument("--coils", nargs="+", default=GEM2_COILS)
+    ap.add_argument("--coils", nargs="+", default=None, help="EMagPy coil names (default: the GEM-2 channels)")
+    ap.add_argument("--instrument", default=None, choices=("gem2", "cmd6l"),
+                    help="use this instrument's coils instead of --coils (see em_instruments.py)")
+    ap.add_argument("--orientation", default="HCP", choices=("HCP", "VCP", "both"))
+    ap.add_argument("--height", type=float, default=None, help="instrument height [m] (default: the instrument's)")
     a = ap.parse_args(argv)
+    if a.instrument:
+        import em_instruments
+        a.coils = em_instruments.coils(a.instrument, a.orientation, a.height)
+    elif a.coils is None:
+        a.coils = GEM2_COILS
     for fm in a.forward:
         print(summary_line(identifiability(a.depths0, a.coils, fm, a.ref_ec)))
     return 0
