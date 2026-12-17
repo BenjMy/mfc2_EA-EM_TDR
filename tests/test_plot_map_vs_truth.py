@@ -119,3 +119,32 @@ def test_scenario_field_and_flag_plumbing(tmp_path):
     ap = argparse.ArgumentParser()
     hc.add_common_args(ap, default_out_dir="x")
     assert hc.passthrough_args(hc.parse_args(ap, ["--plot-map-vs-truth", "off"])) == ["--plot-map-vs-truth", "off"]
+
+
+def test_truth_is_averaged_onto_other_layer_designs(tmp_path):
+    """L4-style run (top interface 0.30 m) on a 2-layer mirror (0.225 m): no index match, thickness-weighted truth."""
+    gt = tmp_path / "gt"
+    gt.mkdir()
+    xy = np.array([[0.0, 0.0], [5.0, 0.0]])
+    stem = gt / "em_epoch1_2020-01-01"
+    np.save(f"{stem}_xy.npy", xy)
+    np.save(f"{stem}_depths.npy", np.array([0.225]))
+    np.save(f"{stem}_ec_true.npy", np.array([[10.0, 40.0], [20.0, 60.0]]))
+    x, y = xy[:, 0], xy[:, 1]
+    same = pm.load_truth_on_grid(str(gt), x, y, 0, 0)                          # layering unknown: index match
+    assert np.allclose(same["ec"], [10.0, 20.0])
+    d0 = [0.3, 0.6, 1.0]
+    l0 = pm.load_truth_on_grid(str(gt), x, y, 0, 0, d0)["ec"]                  # [0, 0.3]: 0.225 of L0 + 0.075 of L1
+    assert np.allclose(l0, (0.225 * np.array([10.0, 20.0]) + 0.075 * np.array([40.0, 60.0])) / 0.3)
+    assert np.allclose(pm.load_truth_on_grid(str(gt), x, y, 0, 3, d0)["ec"], [40.0, 60.0])   # below: deepest layer
+    with pytest.raises(ValueError):
+        pm.load_truth_on_grid(str(gt), x, y, 0, 4, d0)
+    assert np.allclose(pm.load_truth_on_grid(str(gt), x, y, 0, 1, [0.225])["ec"], [40.0, 60.0])   # same layering
+
+
+def test_run_depths0_from_manifest(tmp_path):
+    import json
+    (tmp_path / "output_model").mkdir()
+    assert pm.run_depths0(str(tmp_path / "output_model")) is None
+    (tmp_path / "run_manifest.json").write_text(json.dumps({"config": {"depths0": [0.225, 0.6]}}))
+    assert pm.run_depths0(str(tmp_path / "output_model")) == [0.225, 0.6]

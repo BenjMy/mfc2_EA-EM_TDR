@@ -282,7 +282,7 @@ def run_step6_water_content(reporter, *, mode, data_source, selected_output, x_t
         if theta_true_realization is not None:
             try:
                 import unified_maps as _um
-                met = _um.theta_metrics(np.asarray(pwc._extract_theta_calc(selected_output), float) / 100.0,
+                met = _um.theta_metrics(np.asarray(pwc._extract_theta_calc(selected_output), float),   # both m3/m3
                                         theta_true_realization)
                 for ax in ("XZ", "XY"):
                     reporter.metric(f"Water Content MAE vs Truth ({ax})", f"{met['mae']:.3f} %VWC")

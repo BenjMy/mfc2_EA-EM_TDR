@@ -84,7 +84,7 @@ class Rep:
     def metric(self, n, v): self.metrics[n] = v
 
 
-def _run_step6(monkeypatch, data_source, truth, mode="1d"):
+def _run_step6(monkeypatch, data_source, truth, mode="1d", calc=None):
     from steps import step6_plots as s6
     rec = {"truth": 0, "err": 0}
     monkeypatch.setattr(s6.pwc, "plot_from_pipeline", lambda **k: None)
@@ -96,7 +96,7 @@ def _run_step6(monkeypatch, data_source, truth, mode="1d"):
     monkeypatch.setattr(s6.pwc, "plot_error_metrics_from_pipeline", fake_err)
     rep = Rep()
     s6.run_step6_water_content(
-        rep, mode=mode, data_source=data_source, selected_output=SimpleNamespace(theta_calc=np.zeros((1, 2, 2))),
+        rep, mode=mode, data_source=data_source, selected_output=SimpleNamespace(theta_calc=np.zeros((1, 2, 2)) if calc is None else calc),
         x_transect=np.arange(2.), depths0=[0.3], probe_x_coords=[], probe_y_coords=[], probe_depths=[],
         probe_x_coords_utm=[], probe_y_coords_utm=[], probe_labels=[], utm_x=None, utm_y=None,
         output_dir="/tmp/x", output_model_dir="/tmp/x", scenario_name="sc", timelapse=False,
@@ -113,7 +113,9 @@ def test_mirror_truth_triggers_truth_and_error_maps_with_real_data_source(monkey
 
 
 def test_2d_mode_draws_no_water_content_maps_but_keeps_the_metrics(monkeypatch):
-    rec, rep = _run_step6(monkeypatch, "real", np.full((1, 2, 2), 0.025), mode="2d")
+    # theta_calc and the truth are both m3/m3 (a realistic 0.30 vs 0.275, not 0 vs 0.025: a /100 slip on one
+    # side would then report ~27 %VWC instead of 2.5)
+    rec, rep = _run_step6(monkeypatch, "real", np.full((1, 2, 2), 0.275), mode="2d", calc=np.full((1, 2, 2), 0.30))
     assert rec == {"truth": 0, "err": 0}                        # the old XY / XZ figures are gone (unified_maps.py)
     for ax in ("XZ", "XY"):
         assert rep.metrics[f"Water Content MAE vs Truth ({ax})"].startswith("2.500")

@@ -17,7 +17,9 @@ mcmc_conductivity_pstd.npy (MCMC runs; without it panels e and f say so). The tr
 *_ws_sigma_w.npy). It only exists for synthetic mirrors: real data have no truth, so panels a, b, d and f cannot be
 drawn there (use ``--map-only`` for the EC map and the pstd).
 
-The epoch index is the position of the epoch in the pipeline (0 = first), layer 0 = top layer.
+The epoch index is the position of the epoch in the pipeline (0 = first), layer 0 = top layer. When the run's layering
+(``depths0`` in its run_manifest.json) differs from the mirror's (e.g. an L3 / L4 design on a 2-layer mirror), the
+truth is averaged onto the run's layers (thickness weighted, ``mirror_truth.resample_layers``) before it is compared.
 """
 from __future__ import annotations
 
@@ -36,8 +38,40 @@ def _epoch_files(truth_dir: str, suffix: str) -> list[str]:
     return sorted(files, key=lambda f: int(re.search(r"em_epoch(\d+)_", os.path.basename(f)).group(1)))
 
 
-def load_truth_on_grid(truth_dir: str, x: np.ndarray, y: np.ndarray, epoch: int, layer: int) -> dict:
-    """Truth of one epoch / layer at the reference-grid cells (nearest truth point, ~0 m away for the mirrors)."""
+def run_depths0(output_model: str | None):
+    """``depths0`` of the run (its run_manifest.json next to ``output_model``), or None when unknown."""
+    if not output_model:
+        return None
+    p = os.path.join(os.path.dirname(os.path.abspath(output_model)), "run_manifest.json")
+    try:
+        import json
+        with open(p, encoding="utf-8") as f:
+            d = (json.load(f).get("config") or {}).get("depths0")
+        return None if d is None else [float(v) for v in np.atleast_1d(d)]
+    except (OSError, ValueError):
+        return None
+
+
+def truth_layer_picker(stem: str, layer: int, depths0=None):
+    """f(array (points, truth layers)) -> values of the run's ``layer``: the truth layer itself when the layering is
+    the same (or ``depths0`` is unknown), else the thickness-weighted average of the truth layers over the run's
+    layer (``mirror_truth.resample_layers``). Raises ValueError when the layer does not exist."""
+    p = f"{stem}_depths.npy"
+    if depths0 is None or not os.path.exists(p):
+        return lambda a: a[:, layer]
+    import mirror_truth
+    tdepths = np.atleast_1d(np.load(p)).astype(float)
+    target = np.atleast_1d(np.asarray(depths0, float))
+    if not 0 <= layer <= len(target):
+        raise ValueError(f"layer {layer} out of range for depths0 {list(target)}")
+    if tdepths.shape == target.shape and np.allclose(tdepths, target):
+        return lambda a: a[:, layer]
+    return lambda a: mirror_truth.resample_layers(np.asarray(a, float), tdepths, target)[:, layer]
+
+
+def load_truth_on_grid(truth_dir: str, x: np.ndarray, y: np.ndarray, epoch: int, layer: int, depths0=None) -> dict:
+    """Truth of one epoch / layer at the reference-grid cells (nearest truth point, ~0 m away for the mirrors).
+    ``depths0`` = the run's layering: the truth is averaged onto it when it differs (see ``truth_layer_picker``)."""
     xy_files = _epoch_files(truth_dir, "xy")
     if not xy_files:
         raise FileNotFoundError(f"no em_epoch*_xy.npy in '{truth_dir}' (is it a mirror's ground_truth/ folder?)")
@@ -47,6 +81,7 @@ def load_truth_on_grid(truth_dir: str, x: np.ndarray, y: np.ndarray, epoch: int,
     xy = np.load(xy_files[epoch])
     nn = np.array([np.hypot(xy[:, 0] - a, xy[:, 1] - b).argmin() for a, b in zip(x, y)])
     dist = np.hypot(xy[nn, 0] - x, xy[nn, 1] - y)
+    pick = truth_layer_picker(stem, layer, depths0)
 
     def get(suffix, required=True):
         p = f"{stem}_{suffix}.npy"
@@ -55,7 +90,7 @@ def load_truth_on_grid(truth_dir: str, x: np.ndarray, y: np.ndarray, epoch: int,
                 raise FileNotFoundError(f"missing '{os.path.basename(p)}' in '{truth_dir}' (regenerate the mirror with the "
                                         "current generate_synthetic_real_mirror.py: it saves *_ec_true.npy)")
             return None
-        return np.load(p)[nn, layer]
+        return pick(np.load(p)[nn])
 
     return dict(ec=get("ec_true"), sigma_s=get("ws_sigma_s", False), sigma_w=get("ws_sigma_w", False),
                 max_dist=float(dist.max()))
@@ -113,7 +148,8 @@ def draw(output_model: str, truth_dir: str | None, epoch: int, layer: int, out: 
         raise ValueError(f"ec_optimal has shape {ec.shape}: epoch {epoch} / layer {layer} not available")
     pstd_path = os.path.join(output_model, "mcmc_conductivity_pstd.npy")
     pstd = np.load(pstd_path)[0][epoch, :, layer] if os.path.exists(pstd_path) else None
-    truth = None if map_only or truth_dir is None else load_truth_on_grid(truth_dir, x, y, epoch, layer)
+    truth = None if map_only or truth_dir is None else load_truth_on_grid(truth_dir, x, y, epoch, layer,
+                                                                          run_depths0(output_model))
 
     v = ec[epoch, :, layer]
     valid = np.isfinite(v)
@@ -247,8 +283,9 @@ def draw_prior_effect(output_model: str, truth_dir: str, epoch: int, out: str, m
     if before.shape != ec.shape:
         raise ValueError(f"raw members {raw.shape} do not match ec_optimal {ec.shape}")
     n_t = ec.shape[0]
-    tru = np.stack([load_truth_on_grid(truth_dir, x, y, t, 0)["ec"] for t in range(n_t)]), \
-        np.stack([load_truth_on_grid(truth_dir, x, y, t, 1)["ec"] for t in range(n_t)])
+    d0 = run_depths0(output_model)
+    tru = np.stack([load_truth_on_grid(truth_dir, x, y, t, 0, d0)["ec"] for t in range(n_t)]), \
+        np.stack([load_truth_on_grid(truth_dir, x, y, t, 1, d0)["ec"] for t in range(n_t)])
     truth = np.stack(tru, axis=-1)                                                              # (time, point, 2)
     ok = np.isfinite(before).all(-1) & np.isfinite(ec).all(-1) & np.isfinite(truth).all(-1)
     rm = lambda a, L: float(np.sqrt(np.mean(((a - truth)[..., L])[ok] ** 2)))

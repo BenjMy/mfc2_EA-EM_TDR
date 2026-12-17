@@ -2,7 +2,7 @@
 
 EA-EM pipeline: ensemble EM (ECa) inversion + TDR-calibrated Waxman-Smits petrophysics → soil water content. Works on synthetic scenarios and on real MFC2 field data.
 
-Outputs go to `mfc2_outputs/<scenario output_dir>/<NNNN>_<scenario>/`; every run is appended to `mfc2_outputs/run_log.csv`.
+Outputs go to `mfc2_outputs/<scenario output_dir>/<NNNN>_<scenario>/`; every run is appended to `mfc2_outputs/run_log.csv` (field data) or `mfc2_outputs/run_log_synthetic.csv` (synthetic scenarios and synthetic mirrors).
 
 ## Installation
 
@@ -382,9 +382,25 @@ python generate_synthetic_real_mirror.py --smc-anomaly 0.15 --smc-anomaly-time-m
 
 Each generator call overwrites its own output folder (old epoch files and the EM prefilter caches are deleted); with the default `--tag auto` that folder depends on the arguments, see the next subsection. Drop old `ensemble_cache_*` files when you regenerate the same folder with another truth. The stand-in stations are snapped onto EM grid nodes because the probe match only looks 3 m (`window_m`) around a station (`--no-snap-stations` to disable). With a 12 m grid, the hyp3 default bandwidths 1 and 2 m are smaller than the spacing: use e.g. `python hyp3_localized_bandwidth.py --data synthetic --bandwidths 12 24 36 48`.
 
+### EM forward model of the mirror data (`--data-forward`, Dec 2026)
+
+All six GEM-2 channels share one geometry (HCP, 1.66 m coil spacing, 1 m height) and differ only in frequency. Under the CS
+(low induction number) forward model the depth sensitivity does not depend on frequency, so CS-made data are six copies of one
+ECa value: one datum per point, whatever the number of layers. A 3- or 4-layer inversion of such data returns its start model
+and regularisation, which is what produced the reversed EC layering (top layer too conductive) of the lens L3/L4 runs.
+`python em_identifiability.py --depths0 0.225 0.6` prints how many layer ECs a design can resolve (CS: 1; FSlin: 2), and every
+run logs the same line in Step 1 (`[STEP 1][IDENTIFIABILITY]`).
+
+Since then the generator makes the ECa with **FSlin** by default (`--data-forward FSlin`; `--data-forward CS` = the old
+mirrors, auto tag suffix `dfCS`) and writes into the scenario: the same forward model for the inversion, an alpha sweep of
+0.0003 to 0.01 (`alpha_range_log`; at alpha >= ~0.03 the profile goes flat) and `start_eca_factors: [0.5, 2.0]` (each member
+starts from a homogeneous model at 0.5x / 2x the survey's median ECa instead of the 0.01 / 300 mS/m bounds). `data_forward`
+is recorded in `ground_truth/truth_settings.json` (missing = CS), so hyp1 `--truth own` only pairs mirrors made the same way.
+Mirrors made before this change are CS mirrors: regenerate them to use the FSlin data.
+
 ### Several mirrors side by side (`--tag` / `--mirror`)
 
-`generate_synthetic_real_mirror.py --tag auto` (default) builds a tag from the arguments that differ from their defaults and writes everything to `mfc2_synthetic/<tag>/`, with the tag also in the scenario name, `output_dir` and `cache_tag` (`mfc2_real_synthetic_mirror_<tag>`). All-default arguments give an empty tag: the legacy `mfc2_synthetic/mfc2_real_synthetic_mirror.json`. `--tag ""` forces no tag, `--tag NAME` sets one by hand. The tag covers `--depths0` (`d0p225`), `--ws-truth` / `--ws-vary` (`wsanomaly-sigs-sigw`), `--smc-anomaly*`, `--epochs`, `--layout`, `--grid-spacing`, `--scale`, `--max-points`, `--forward-models`, `--standin-stations` / `--coord-csv`, noise and TDR options, `--seed` and `--em-method`, joined with `_`, e.g. `d0p225_wsanomaly-sigs-sigw`. The generator prints the matching command at the end.
+`generate_synthetic_real_mirror.py --tag auto` (default) builds a tag from the arguments that differ from their defaults and writes everything to `mfc2_synthetic/<tag>/`, with the tag also in the scenario name, `output_dir` and `cache_tag` (`mfc2_real_synthetic_mirror_<tag>`). All-default arguments give an empty tag: the legacy `mfc2_synthetic/mfc2_real_synthetic_mirror.json`. `--tag ""` forces no tag, `--tag NAME` sets one by hand. The tag covers `--depths0` (`d0p225`), `--ws-truth` / `--ws-vary` (`wsanomaly-sigs-sigw`), `--smc-anomaly*`, `--epochs`, `--layout`, `--grid-spacing`, `--scale`, `--max-points`, `--data-forward`, `--forward-models`, `--standin-stations` / `--coord-csv`, noise and TDR options, `--seed` and `--em-method`, joined with `_`, e.g. `d0p225_wsanomaly-sigs-sigw`. The generator prints the matching command at the end.
 
 ```bash
 # homogeneous WS (default --ws-truth constant), 2 layers
@@ -746,6 +762,17 @@ python hyp3_localized_bandwidth.py --mirror rampB --bandwidths 10 20 30 50 80 12
 python run_all_hypotheses.py --mirror d0p225_wslens --only 4 --stage calibrate --keep-going       # MCMC vs L-BFGS-B
 ```
 
+Layer designs against their own truth (hyp1 `--truth`): by default every design (L2, L3, L4) is scored against the
+`--mirror` truth, averaged onto the design's layers. `--truth own` runs each design on a mirror generated with the design's
+own layering (found automatically: same `*_depths.npy`, same `truth_settings.json`); `--truth both` does both (scenarios
+`real_study_<design>_own_free<K>`, column `truth` in `hyp1_*_summary.csv`). A missing mirror stops the run and prints the
+`generate_synthetic_real_mirror.py` command that makes it:
+
+```bash
+python hyp1_layers_ws_freedom.py --mirror d0p225_wslens --truth both --dry-run      # prints the generate commands if needed
+python hyp1_layers_ws_freedom.py --mirror d0p225_wslens --truth both --stage both --keep-going --compare-all
+```
+
 Options worth knowing: `--layer0-prior tdr` (constrain the top-layer EC with the TDR; two layers, CS, fixed depth, TDR in both
 layers), `--ws-localized-min-gain 3` (keep the localized calibration only if the leave-one-probe-out sweep gains >= 3 % over the
 largest candidate, else global maps), `--mcmc-rep N` (default 500), `--em-method lbfgsb` (the old solver). hyp3's default
@@ -782,3 +809,10 @@ python diagnose_identifiability.py --forward-models CS --plot identifiability.pn
 `compare_runs_vs_truth.py` also compares each run that used a localized calibration with its own global fit
 (`<label> [global fit]`), prints a table and draws EC RMSE per layer, theta RMSE per layer, the paired change with a 95 % cell
 bootstrap interval, and the share of EC errors inside +/- 2 posterior std.
+
+## Future perspectives
+
+The pipeline links two sources: EM apparent conductivity (ECa), inverted into a layered EC model, and TDR soil water content, used to calibrate the Waxman-Smits relation that turns EC into water content. Both ends could take other data:
+
+- **Other soil-water observations for the calibration.** Examples are neutron probe readings (deeper and with a larger support volume than TDR, so they could constrain the horizons the 15 / 30 cm TDR sensors cannot see), gravimetric samples, or other capacitance / TDR networks. Each source needs its own depth, support volume and error model in the calibration.
+- **Other sources of EC / ECa data.** An example is electrical resistivity tomography (ERT), which gives a depth-resolved EC model along transects or in 3-D and could replace or constrain the EM inversion (for instance as a prior on the layer EC or the interface depths). Other EMI instruments, coil geometries or heights are also candidates. The inverted EC would still go through the same Waxman-Smits calibration, but its resolution and depth sensitivity differ from the EM inversion, and that has to be carried into the uncertainty.

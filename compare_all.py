@@ -107,8 +107,11 @@ def _text(value) -> str:
     return str(value)
 
 
-def truth_rmse(run_dir: str, truth_dir: str | None) -> tuple[float | None, int | None]:
-    """(theta RMSE in % vol against the mirror's truth, number of finite values); (None, None) if impossible."""
+def truth_rmse(run_dir: str, truth_dir: str | None, depths0=None) -> tuple[float | None, int | None]:
+    """(theta RMSE in % vol against the mirror's truth, number of finite values); (None, None) if impossible.
+
+    When the run's layering ``depths0`` differs from the truth's (e.g. an L3 / L4 design on a 2-layer mirror), the
+    truth is averaged onto the run's layers (thickness weighted, ``mirror_truth.resample_layers``), as Step 6 does."""
     if not truth_dir:
         return None, None
     if not os.path.isdir(truth_dir):
@@ -119,9 +122,16 @@ def truth_rmse(run_dir: str, truth_dir: str | None) -> tuple[float | None, int |
         grid = np.load(os.path.join(model, "reference_grid.npz"))
         x, y = np.asarray(grid["x"], float), np.asarray(grid["y"], float)
         import plot_calibration_vs_truth as pct
-        truth = np.stack([np.stack([pct._truth_on_grid(truth_dir, x, y, t, layer)["theta"]
-                                    for layer in range(theta.shape[2])], axis=-1)
+        if depths0 is None:
+            import plot_map_vs_truth as pmv
+            nl = len(np.atleast_1d(np.load(pmv._epoch_files(truth_dir, "xy")[0][: -len("_xy.npy")] + "_depths.npy"))) + 1
+        else:
+            nl = len(np.atleast_1d(depths0)) + 1
+        truth = np.stack([np.stack([pct._truth_on_grid(truth_dir, x, y, t, layer, depths0)["theta"]
+                                    for layer in range(nl)], axis=-1)
                           for t in range(theta.shape[0])])
+        if truth.shape != theta.shape:
+            raise ValueError(f"truth {truth.shape} vs theta {theta.shape}: layering of the run unknown")
         ok = np.isfinite(theta) & np.isfinite(truth)
         if not ok.any():
             return None, None
@@ -160,7 +170,7 @@ def describe_run(row: dict) -> dict:
     if not np.isfinite(rmse):
         rmse = parse_leading_number(row.get("final_rmse")) * 100.0
     truth_dir = config.get("ground_truth_dir")
-    t_rmse, n_cells = truth_rmse(run_dir, truth_dir) if manifest else (None, None)
+    t_rmse, n_cells = truth_rmse(run_dir, truth_dir, config.get("depths0")) if manifest else (None, None)
     K = str((manifest.get("metrics") or {}).get("Optimal stack depth (K)", "")).split(" ")[0]
     num = lambda v: None if not np.isfinite(v) else float(v)
     return {

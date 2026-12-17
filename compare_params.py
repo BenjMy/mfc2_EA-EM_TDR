@@ -34,7 +34,8 @@ def _with_c(p: np.ndarray) -> np.ndarray:
 
 
 def load_truth(truth_dir: str | None, x, y, depths0) -> np.ndarray | None:
-    """True (a, m, sigma_w, sigma_s) as (4, n_layers, n_points), or None (not a mirror / other layering)."""
+    """True (a, m, sigma_w, sigma_s) as (4, n_layers, n_points), or None (not a mirror). When the run's layering
+    ``depths0`` differs from the mirror's, sigma_w / sigma_s are averaged onto the run's layers (thickness weighted)."""
     if not truth_dir:
         return None
     if not os.path.isdir(truth_dir):
@@ -43,11 +44,15 @@ def load_truth(truth_dir: str | None, x, y, depths0) -> np.ndarray | None:
         import generate_synthetic_real_mirror as gen          # a and m are constants of the generator
         import plot_map_vs_truth as pmv
         stem = pmv._epoch_files(truth_dir, "xy")[0][: -len("_xy.npy")]
-        if not np.allclose(np.load(stem + "_depths.npy"), np.asarray(depths0, float)):
-            return None                                       # horizons of the run are not those of the truth
+        import mirror_truth
         xy = np.load(stem + "_xy.npy")
         nn = np.array([np.hypot(xy[:, 0] - a, xy[:, 1] - b).argmin() for a, b in zip(x, y)])
-        sw, ss = np.load(stem + "_ws_sigma_w.npy")[nn].T, np.load(stem + "_ws_sigma_s.npy")[nn].T
+        sw, ss = np.load(stem + "_ws_sigma_w.npy")[nn], np.load(stem + "_ws_sigma_s.npy")[nn]   # (point, layer)
+        if depths0 is not None:                               # the run's horizons (no-op when they are the truth's)
+            td = np.atleast_1d(np.load(stem + "_depths.npy")).astype(float)
+            d0 = np.atleast_1d(np.asarray(depths0, float))
+            sw, ss = (mirror_truth.resample_layers(v, td, d0) for v in (sw, ss))
+        sw, ss = sw.T, ss.T
         return np.stack([np.full_like(sw, gen.WS_A), np.full_like(sw, gen.WS_M), sw, ss])
     except Exception as exc:  # noqa: BLE001 - parameters are still plotted without a truth
         print(f"[compare] no parameter truth from {truth_dir}: {exc}")

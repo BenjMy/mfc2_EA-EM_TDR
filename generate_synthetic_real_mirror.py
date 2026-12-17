@@ -97,6 +97,19 @@ GEM2_COILS = [
 GEM2_COIL_SEP = 1.66  # metres, shared by all six GEM-2 channels above
 
 DEPTHS0 = [0.3, 0.6, 1.0]          # matches ensemble_scenarios.json "2d_real"
+
+# Forward model that makes the synthetic ECa. All six GEM-2 channels share one geometry (HCP, 1.66 m,
+# 1 m height) and differ only in frequency. Under CS (low induction number) the depth sensitivity does
+# not depend on frequency, so the six channels are copies of ONE value and carry no depth information:
+# a 3- or 4-layer inversion then returns its prior / start model (the reversed EC layering of the lens
+# L3/L4 runs). FSlin keeps the frequency dependence a real GEM-2 sees. See --data-forward.
+DATA_FORWARDS = ("FSlin", "CS")
+DATA_FORWARD = "FSlin"
+# Step-1 starting models written into the scenario (start_eca_factors): homogeneous models at these
+# multiples of each survey's median ECa, instead of the 0.01 / 300 mS/m bounds.
+START_ECA_FACTORS = (0.5, 2.0)
+# Vertical-smoothing sweep written into the scenario: with alpha >= ~0.03 the profile goes flat.
+ALPHA_RANGE_LOG = [0.0003, 0.01, 5]
 N_LAYERS = len(DEPTHS0) + 1
 # Constant-in-space-and-time WS truth parameters (matches "2d_real"'s lab_p0)
 WS_A, WS_M, WS_SIGMA_W, WS_SIGMA_S = 0.5, 3.0, 500.0, 100.0
@@ -603,17 +616,13 @@ def generate_em_surveys(outdir: str, scale: float, max_points: int,
         np.save(os.path.join(gt_dir, f"{gt_stem}_ec_det.npy"), forward_waxman_smits(theta_layers_det, x, y))
         np.save(os.path.join(gt_dir, f"{gt_stem}_theta_noisy.npy"), theta_layers)
 
-        eca_mS_m = np.zeros((n_points, len(GEM2_COILS)), dtype=float)
         depths_row = np.array(DEPTHS0, dtype=float)
-        for i in range(n_points):
-            k = Problem()
-            models_input = [ec_layers[i:i + 1, :]]
-            depths_input = [depths_row[np.newaxis, :]]
-            k.models = models_input
-            k.depths = depths_input
-            res = k.forward(forwardModel="CS", coils=GEM2_COILS,
-                             models=models_input, depths=depths_input)
-            eca_mS_m[i, :] = res[0].values.flatten()
+        k = Problem()
+        models_input = [np.asarray(ec_layers, dtype=float)]
+        depths_input = [np.tile(depths_row, (n_points, 1))]
+        res = k.forward(forwardModel=DATA_FORWARD, coils=GEM2_COILS,
+                        models=models_input, depths=depths_input)
+        eca_mS_m = np.array(res[0].values, dtype=float).reshape(n_points, len(GEM2_COILS))
 
         if eca_noise_level > 0:
             eca_mS_m *= (1.0 + rng.normal(0.0, eca_noise_level, size=eca_mS_m.shape))
@@ -647,6 +656,14 @@ def generate_em_surveys(outdir: str, scale: float, max_points: int,
 # ---------------------------------------------------------------------------
 # TDR station generation
 # ---------------------------------------------------------------------------
+
+def configure_data_forward(name: str) -> None:
+    """Set the forward model of the synthetic ECa (module global ``DATA_FORWARD``)."""
+    global DATA_FORWARD
+    if name not in DATA_FORWARDS:
+        raise ValueError(f"data forward model must be one of {DATA_FORWARDS}, got {name!r}")
+    DATA_FORWARD = name
+
 
 def configure_layers(depths0) -> None:
     """Set the layered truth/inversion geometry (module globals ``DEPTHS0``, ``N_LAYERS``).
@@ -815,9 +832,11 @@ def write_scenario_json(outdir: str, em_dir: str, tdr_dir: str, coord_file: str,
             "ws_fixed_params": {"a": True, "m": True, "sigma_w": False, "sigma_s": False},
             "lab_p0": [WS_A, WS_M, WS_SIGMA_W, WS_SIGMA_S],
             "fixed_depths": True,
-            "param_grid": {"method": ["L-BFGS-B"], "forwardModel": list(forward_models or ["CS"])},   # solver: see --em-method
-            "alpha_range_log": [0.001, 5.0, 9],
+            # inversion forward model = the one that made the data (DATA_FORWARD) unless --forward-models
+            "param_grid": {"method": ["L-BFGS-B"], "forwardModel": list(forward_models or [DATA_FORWARD])},   # solver: see --em-method
+            "alpha_range_log": list(ALPHA_RANGE_LOG),
             "cond_ranges": [[0.01, 300.0]] * N_LAYERS,
+            "start_eca_factors": list(START_ECA_FACTORS),
             "gamma": 0.0,
             "window_m": 3.0,
             "spatial_match_tolerance_m": 3.0,
@@ -883,7 +902,9 @@ def auto_tag(args) -> str:
         p.append("sc" + _fmt(args.scale))
     if args.max_points != 150:
         p.append("mp" + str(args.max_points))
-    if list(args.forward_models) != ["CS"]:
+    if args.data_forward != DATA_FORWARD:
+        p.append("df" + args.data_forward)
+    if args.forward_models is not None and list(args.forward_models) != [args.data_forward]:
         p.append("fm" + "-".join(args.forward_models))
     if args.coord_csv is not None:
         p.append("realxy")
@@ -989,9 +1010,12 @@ def main():
                      help="Seasonal modulation of the anomaly contrast, 0 <= F < 1 (default 0.5; 0 = same every epoch).")
     ap.add_argument("--smc-anomaly-sigma", type=float, default=40.0, metavar="M",
                      help="Gaussian sigma [m] of the anomaly (default 40: a few stations sit inside 1 sigma).")
-    ap.add_argument("--forward-models", nargs="+", default=["CS"], metavar="FM",
+    ap.add_argument("--data-forward", choices=DATA_FORWARDS, default=DATA_FORWARD,
+                     help="EMagPy forward model that makes the synthetic ECa (default FSlin). CS makes the six "
+                          "GEM-2 frequencies identical (no depth information; mirrors made before Dec 17 2026 are CS).")
+    ap.add_argument("--forward-models", nargs="+", default=None, metavar="FM",
                      help="EMagPy forward model(s) of the inversion ensemble written into the scenario "
-                          "(default CS; e.g. 'CS FSlin' doubles the ensemble, FSlin costs about 16x CS).")
+                          "(default: the --data-forward model; e.g. 'CS FSlin' doubles the ensemble).")
     ap.add_argument("--seed", type=int, default=42)
     em_options.add_em_arg(ap)      # solver written into the scenario (default lbfgsb; the mirror has fixed depths)
     args = ap.parse_args()
@@ -1000,6 +1024,7 @@ def main():
         args.outdir = os.path.join(args.outdir, tag)
         print(f"[TAG] {tag!r} -> {args.outdir}")
     configure_ws_truth(args.ws_truth, args.ws_vary)
+    configure_data_forward(args.data_forward)
     configure_ws_shapes(lens_center_frac=args.ws_lens_center, lens_sigma_m=args.ws_lens_sigma,
                         lens_angle_deg=args.ws_lens_angle, lens_layers=args.ws_lens_layers,
                         lens_amp=args.ws_lens_amp, ramp_x_frac=args.ws_ramp_x, ramp_width_m=args.ws_ramp_width)
@@ -1047,7 +1072,9 @@ def main():
                    "ws_truth": WS_TRUTH_MODE, "ws_vary": list(WS_VARY),
                    "lens": {"center_frac": list(LENS_CENTER_FRAC), "sigma_m": [LENS_SIGMA_ALONG_M, LENS_SIGMA_ACROSS_M],
                             "angle_deg": LENS_ANGLE_DEG, "layers": list(LENS_LAYERS), "amp": LENS_AMP},
-                   "ramp": {"x_frac": RAMP_X_FRAC, "width_m": RAMP_WIDTH_M}}, f)
+                   "ramp": {"x_frac": RAMP_X_FRAC, "width_m": RAMP_WIDTH_M},
+                   # forward model of the synthetic ECa (absent in older mirrors = CS)
+                   "data_forward": DATA_FORWARD}, f)
 
     em_dir = os.path.join(args.outdir, "EMI_MFC2_synthetic")
     tdr_dir = os.path.join(args.outdir, "daily_MFC_synthetic")

@@ -16,11 +16,12 @@ def gen():
     saved = {k: sys.modules.get(k) for k in ("emagpy", "emagpy.invertHelper")}
 
     class _Res:
-        values = np.full((1, 6), 10.0)
+        def __init__(self, n):
+            self.values = np.full((n, 6), 10.0)
 
     class _Problem:
-        def forward(self, *a, **k):
-            return [_Res()]
+        def forward(self, *a, models=None, **k):        # one row per model row, as emagpy
+            return [_Res(len(np.atleast_2d(models[0])) if models else 1)]
 
     em = types.ModuleType("emagpy")
     em.Problem = _Problem
