@@ -154,6 +154,10 @@ def _parse_raw_csv(path: str) -> pd.DataFrame:
             f"(found: {sorted(available)})"
         )
 
+    import em_instruments
+    for c in df.columns:      # EMagPy-named coil columns (multi-coil mirrors, ECa in mS/m) pass through
+        if em_instruments.is_coil_column(c) and c not in rename:
+            rename[c] = c
     keep = list(rename.keys())
     out_df = df[keep].rename(columns=rename).reset_index(drop=True)
 
@@ -183,7 +187,17 @@ def _parse_raw_csv(path: str) -> pd.DataFrame:
 
 def _freq_cols_in(df: pd.DataFrame) -> list[str]:
     """Return ordered list of frequency columns present in df."""
-    return [c for c in _COLUMN_VARIANTS if c.startswith("HCP") and c in df.columns]
+    return _coil_cols([df])
+
+
+def _coil_cols(dfs: list[pd.DataFrame]) -> list[str]:
+    """Coil columns present in every df: the GEM-2 Q channels in table order, else EMagPy-named coil columns
+    (multi-coil instruments such as the CMD Mini-Explorer 6L) in file order."""
+    import em_instruments
+    gem2 = [c for c in _COLUMN_VARIANTS if c.startswith("HCP") and all(c in d.columns for d in dfs)]
+    if gem2:
+        return gem2
+    return [c for c in dfs[0].columns if em_instruments.is_coil_column(c) and all(c in d.columns for d in dfs)]
 
 
 def _robust_clim(vals: np.ndarray) -> tuple[float, float]:
@@ -202,6 +216,8 @@ def _unit_label(dfs: list[pd.DataFrame], freq_cols: list[str],
     Return the display unit string.  When em_unit is 'auto' (shouldn't happen
     in normal pipeline use, but defensive), infer from data magnitude.
     """
+    if freq_cols and not any(c.endswith(("_quad", "_inph")) for c in freq_cols):
+        return "mS/m"                     # ECa columns (multi-coil mirrors), no unit conversion
     if em_unit in ("ppm", "ppt"):
         return em_unit.upper()
     # Fallback: infer from median absolute value
@@ -665,10 +681,7 @@ def plot_real_em_diagnostics(
     # ------------------------------------------------------------------
     # Determine common frequency columns (intersection across all epochs)
     # ------------------------------------------------------------------
-    freq_cols = [
-        c for c in _COLUMN_VARIANTS
-        if c.startswith("HCP") and all(c in df.columns for df in raw_dfs)
-    ]
+    freq_cols = _coil_cols(raw_dfs)
     unit_lbl = _unit_label(raw_dfs, freq_cols, em_unit)
 
     print(f"[DIAG] Common frequency columns : {[_FREQ_LABELS.get(c, c) for c in freq_cols]}")

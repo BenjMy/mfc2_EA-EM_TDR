@@ -735,7 +735,17 @@ def _prepare_real_em_csv(raw_path: str, processed_dir: str, survey_date=None
     rename_map: dict[str, str] = {}   # raw_name -> emagpy_name
     unresolved: list[str] = []
 
-    for emagpy_col, aliases in _COLUMN_VARIANTS.items():
+    # Files that already carry EMagPy-named coil columns (e.g. the CMD Mini-Explorer 6L mirror:
+    # 'HCP0.2f30000h0.1', ECa in mS/m) are passed through as they are; the GEM-2 Q_<f>Hz aliases are then
+    # not required. See em_instruments.py.
+    import em_instruments as _emi
+    native_coils = [c for c in df.columns if _emi.is_coil_column(c)]
+    variants = _COLUMN_VARIANTS
+    if native_coils:
+        variants = {k: v for k, v in _COLUMN_VARIANTS.items() if k in ('x', 'y', 'elevation')}
+        variants.update({c: [c] for c in native_coils})
+
+    for emagpy_col, aliases in variants.items():
         matched = next((a for a in aliases if a in available), None)
         if matched:
             rename_map[matched] = emagpy_col
@@ -790,6 +800,28 @@ def _prepare_real_em_csv(raw_path: str, processed_dir: str, survey_date=None
     return out_path, coord_kind, epsg_used
 
 
+
+
+def _survey_coil_geometries(csv_paths) -> list[tuple[float, str]]:
+    """Distinct (spacing [m], orientation) of the EMagPy coil columns in the first readable survey CSV,
+    in column order ([] if none can be read). GEM-2 real data -> [(1.66, 'HCP')]."""
+    import pandas as pd
+    import em_instruments as _emi
+    for path in csv_paths or []:
+        try:
+            cols = pd.read_csv(path, nrows=0).columns
+        except Exception:
+            continue
+        geoms: list[tuple[float, str]] = []
+        for c in cols:
+            if _emi.is_coil_column(c):
+                d = _emi.parse_coil(c)
+                g = (d["sep"], d["orientation"])
+                if g not in geoms:
+                    geoms.append(g)
+        if geoms:
+            return geoms
+    return []
 
 
 def _check_em_unit_sanity(csv_path: str, em_unit: str,
@@ -3576,8 +3608,19 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         #   the real-data HCP1.66 geometry (which would be a different,
         #   wrong, geometry for synthetic runs).
         # -----------------------------------------------------------------------
-        if data_source == "real":
-            _COIL_SPACING_M, _COIL_ORIENTATION = 1.66, "HCP"
+        _real_geoms = _survey_coil_geometries(EM_FNAMES) if data_source == "real" else []
+        if data_source == "real" and len(_real_geoms) > 1:
+            # multi-coil instrument (e.g. the CMD Mini-Explorer 6L mirror): several (spacing, orientation)
+            _COIL_ORIENTATION = _real_geoms[0][1]
+            _coil_names = [f"{o}{s:g}" for s, o in _real_geoms]
+            EM_LAYER_WEIGHTS = emsens.layer_weights_multi_coil(EFFECTIVE_DEPTHS0, _coil_names)
+            reporter.log(
+                f"[EM_SENS] McNeill multi-coil AVERAGE weights over {_coil_names} (equal-weighted "
+                f"approximation) over layers {EFFECTIVE_DEPTHS0} + half-space: "
+                f"{np.round(EM_LAYER_WEIGHTS, 4).tolist()}"
+            )
+        elif data_source == "real":
+            _COIL_SPACING_M, _COIL_ORIENTATION = _real_geoms[0] if _real_geoms else (1.66, "HCP")
             EM_LAYER_WEIGHTS = emsens.layer_weights(
                 EFFECTIVE_DEPTHS0, coil_spacing_m=_COIL_SPACING_M, orientation=_COIL_ORIENTATION,
             )

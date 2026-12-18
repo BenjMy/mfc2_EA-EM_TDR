@@ -42,7 +42,10 @@ def _compute_survey_eca(raw_csv_path: str, header_map: dict, unit: str = "ppt") 
     df = pd.read_csv(raw_csv_path, delimiter=delimiter)
     df.columns = df.columns.str.strip()
 
+    import em_instruments
     present_raw_cols = [c for c in header_map if c in df.columns]
+    # EMagPy-named coil columns (multi-coil mirrors, e.g. the CMD Mini-Explorer 6L: ECa in mS/m) pass through
+    present_raw_cols += [c for c in df.columns if em_instruments.is_coil_column(c) and c not in present_raw_cols]
     if not present_raw_cols:
         raise ValueError(
             f"No recognised EM columns found in {raw_csv_path}. "
@@ -62,7 +65,8 @@ def _compute_survey_eca(raw_csv_path: str, header_map: dict, unit: str = "ppt") 
     k.createSurvey(tmp_path, unit=unit)
     df_out = k.surveys[0].df
 
-    coil_cols = [c for c in df_out.columns if c.startswith("HCP") and not c.endswith("_quad")]
+    coil_cols = [c for c in df_out.columns
+                 if em_instruments.is_coil_column(c) and not c.endswith(("_quad", "_inph"))]
     if not coil_cols:
         raise ValueError(f"emagpy did not produce any ECa coil columns for {raw_csv_path}")
 
