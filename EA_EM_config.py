@@ -70,6 +70,8 @@ OUTPUT_ROOT: str = os.environ.get("EA_EM_OUTPUT_ROOT", "mfc2_outputs").rstrip("/
 
 #: Central run log shared by run_pipeline.py and the comparison / study scripts.
 RUN_LOG: str = OUTPUT_ROOT + "/run_log.csv"
+#: Run log of the synthetic runs (synthetic scenarios and synthetic mirrors), see run_log.default_run_log.
+RUN_LOG_SYNTHETIC: str = OUTPUT_ROOT + "/run_log_synthetic.csv"
 
 #: Dataset used when nothing else selects one (kept = MFC2 for backward compatibility).
 DEFAULT_DATASET: str = "mfc2"

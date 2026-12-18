@@ -1,0 +1,1 @@
+{"smc_anomaly": 0.12, "time_mod": 0.5, "sigma_m": 40.0, "ws_truth": "ramp", "ws_vary": ["sigma_s"], "lens": {"center_frac": [0.3, 0.45], "sigma_m": [45.0, 12.0], "angle_deg": 35.0, "layers": [1, 2], "amp": 1.5}, "ramp": {"x_frac": 0.5, "width_m": 20.0}}

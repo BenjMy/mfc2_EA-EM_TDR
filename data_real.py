@@ -309,7 +309,11 @@ def preprocess_em_survey(
     # --- 4. rollingMean ---------------------------------------------------
     rolling_mean_applied = rolling_window is not None and rolling_window > 1
     if rolling_mean_applied:
-        k.rollingMean(window=rolling_window)
+        # Not Problem.rollingMean(): that also averages x / y (moving points off where they were
+        # measured) and drops the first window-1 rows. Smooth the coil readings only.
+        for survey in k.surveys:
+            cols = list(survey.coils) + list(getattr(survey, "coilsInph", []))
+            survey.df[cols] = survey.df[cols].rolling(rolling_window, center=True, min_periods=1).mean()
     n_final = len(k.surveys[0].df)
 
     changed = (n_after_range != n_initial or n_after_repeated != n_after_range

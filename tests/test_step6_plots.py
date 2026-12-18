@@ -75,9 +75,17 @@ def test_synthetic_without_ec_file_warns_and_skips_overlay(tmp_path, calls):
 
 
 def test_real_data_has_no_truth_and_default_scenario_name(tmp_path, calls):
-    _run(tmp_path, "real", FakeReporter(), cfg=None)
+    _run(tmp_path, "real", FakeReporter(), cfg=None, theta_true_realization=None)
     assert calls["swc"]["theta_true"] is None and calls["ec"]["ec_bulk_true"] is None
     assert calls["swc"]["scenario_name"] == "default"
+
+
+def test_mirror_truth_is_overlaid_in_6d_but_has_no_ec_truth(tmp_path, calls):
+    """data_source 'real' + a theta truth (synthetic mirror): theta overlay yes, EC_bulk truth no (no .npy)."""
+    rep = FakeReporter()
+    _run(tmp_path, "real", rep)                       # theta_true_realization="THETA"
+    assert calls["swc"]["theta_true"] == "THETA" and calls["ec"]["ec_bulk_true"] is None
+    assert not any("[STEP 6d][WARN]" in line for line in rep.lines)
 
 
 def test_step6e_forwards_arguments_and_records_one_metric_per_time(monkeypatch, tmp_path):
@@ -114,7 +122,7 @@ def test_step6c_runs_stage_plots_then_one_to_one_and_closes_step(monkeypatch, tm
         rep, models_clean="M", averaged_models=["a1", "a2", "a3"],
         selected_output=SimpleNamespace(K=2), fits_step4=fits, x_transect="X",
         depths0="D", output_dir=str(tmp_path), cfg=SimpleNamespace(name="sc"),
-        timelapse=True, utm_x="ux", utm_y="uy", probe_x_coords="px", probe_y_coords="py",
+        timelapse=True, utm_x=None, utm_y=None, probe_x_coords="px", probe_y_coords="py",
         probe_depths="pd", theta_obs="obs", sample_positions="sp", sample_times="st",
         probe_layer_indices="pli")
     assert order == ["stages", "1to1"]
@@ -123,6 +131,18 @@ def test_step6c_runs_stage_plots_then_one_to_one_and_closes_step(monkeypatch, tm
     assert seen["1to1"]["theta_obs"] == "obs" and seen["1to1"]["probe_layer_indices"] == "pli"
     assert seen["stages"]["probe_x_coords"] == "px"
     assert rep.started == ["Step 6c"] and rep.ended == ["Step 6c"]
+
+
+def test_step6c_2d_skips_the_stage_maps_but_keeps_the_one_to_one(monkeypatch, tmp_path):
+    order = []
+    monkeypatch.setattr(step6_plots.pwc, "plot_swc_ensemble_stages", lambda **kw: order.append("stages"))
+    monkeypatch.setattr(step6_plots.pwc, "plot_one_to_one_stages", lambda **kw: order.append("1to1"))
+    step6_plots.run_step6c_swc_stage_plots(
+        FakeReporter(), models_clean="M", averaged_models=["a"], selected_output=SimpleNamespace(K=1),
+        fits_step4=["f"], x_transect="X", depths0="D", output_dir=str(tmp_path), cfg=None, timelapse=True,
+        utm_x="ux", utm_y="uy", probe_x_coords="px", probe_y_coords="py", probe_depths="pd", theta_obs="o",
+        sample_positions="sp", sample_times="st", probe_layer_indices="pli")
+    assert order == ["1to1"]
 
 
 def test_step6b_calls_per_realisation_then_optimal(monkeypatch, tmp_path):
@@ -155,7 +175,7 @@ def _kw(tmp_path, data_source, **over):
               output_model_dir=str(tmp_path / "om"), scenario_name="sc", timelapse=True,
               xy_render_mode="scatter", window_m=3.0, theta_true_realization="TRUE",
               realization_index=1, cond_ranges="CR", coils_list=["HCP05"],
-              forward_model="FSlin")
+              forward_model="FSlin", theta_limits="zero_p98")   # dummy strings: no limits to compute
     kw.update(over)
     return kw
 
@@ -183,12 +203,21 @@ def _stub_pwc(monkeypatch, fail=None):
 def test_step6_real_only_main_plot_and_opens_step_without_closing(monkeypatch, tmp_path):
     seen = _stub_pwc(monkeypatch)
     rep = FakeReporter()
-    step6_plots.run_step6_water_content(rep, **_kw(tmp_path, "real"))
+    step6_plots.run_step6_water_content(rep, **_kw(tmp_path, "real", theta_true_realization=None))
     assert list(seen) == ["main"] and rep.started == ["Step 6"] and rep.ended == []
     m = seen["main"]
     assert m["scenario_name"] == "sc" and m["probe_utm_x"] == "pux" and m["probe_ids"] == "pl"
     assert m["probe_x_coords"] == "px" and m["window_m"] == 3.0 and m["survey_labels"] is None
     assert any("NO (1-D mode)" in l for l in rep.lines)
+
+
+def test_step6_real_with_mirror_truth_adds_truth_and_error_but_not_ec_diagnostics(monkeypatch, tmp_path):
+    """Synthetic MIRROR: data_source 'real' + a truth array (ground_truth_dir) -> truth maps + MAE/RMSE."""
+    seen = _stub_pwc(monkeypatch)
+    rep = FakeReporter()
+    step6_plots.run_step6_water_content(rep, **_kw(tmp_path, "real"))      # theta_true_realization="TRUE"
+    assert list(seen) == ["main", "truth", "err"]                          # no iniec / inieca (synthetic-only)
+    assert rep.metrics["Water Content RMSE vs Truth (XZ)"].startswith("2.500")
 
 
 def test_step6_synthetic_adds_truth_error_metrics_and_initial_model(monkeypatch, tmp_path):
@@ -211,3 +240,16 @@ def test_step6_synthetic_failures_warn_and_continue(monkeypatch, tmp_path):
     step6_plots.run_step6_water_content(rep, **_kw(tmp_path, "synthetic"))
     assert any("[STEP 6][WARN] plot_truth_from_pipeline failed: boom" in l for l in rep.lines)
     assert "err" in seen and any("synthetic_time_lapse_ec.npy' not found" in l for l in rep.lines)
+
+
+def test_step6_default_limits_are_the_shared_percentile_scale(monkeypatch, tmp_path):
+    """theta_limits defaults to 'percentile': one 10-90 % scale pooled over calculated and truth."""
+    import inspect
+    assert inspect.signature(step6_plots.run_step6_water_content).parameters["theta_limits"].default == "percentile"
+    seen = _stub_pwc(monkeypatch)
+    calc = np.linspace(10.0, 30.0, 400)                    # % vol, as _extract_theta_calc returns
+    monkeypatch.setattr(step6_plots.pwc, "_extract_theta_calc", lambda sel: calc)
+    kw = _kw(tmp_path, "synthetic", theta_limits="percentile", theta_true_realization=calc / 100.0)    # truth in m3/m3
+    step6_plots.run_step6_water_content(FakeReporter(), **kw)
+    assert (seen["main"]["theta_vmin"], seen["main"]["theta_vmax"]) == (12.0, 28.0)
+    assert (seen["truth"]["theta_vmin"], seen["truth"]["theta_vmax"]) == (12.0, 28.0)

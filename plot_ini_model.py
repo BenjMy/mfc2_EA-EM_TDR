@@ -19,6 +19,7 @@ from importlib.util import spec_from_file_location, module_from_spec
 
 import numpy as np
 import pandas as pd
+import cmcrameri.cm  # noqa: F401  (registers "cmc.roma", the SMC colormap)
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -41,7 +42,10 @@ def _compute_survey_eca(raw_csv_path: str, header_map: dict, unit: str = "ppt") 
     df = pd.read_csv(raw_csv_path, delimiter=delimiter)
     df.columns = df.columns.str.strip()
 
+    import em_instruments
     present_raw_cols = [c for c in header_map if c in df.columns]
+    # EMagPy-named coil columns (multi-coil mirrors, e.g. the CMD Mini-Explorer 6L: ECa in mS/m) pass through
+    present_raw_cols += [c for c in df.columns if em_instruments.is_coil_column(c) and c not in present_raw_cols]
     if not present_raw_cols:
         raise ValueError(
             f"No recognised EM columns found in {raw_csv_path}. "
@@ -61,7 +65,8 @@ def _compute_survey_eca(raw_csv_path: str, header_map: dict, unit: str = "ppt") 
     k.createSurvey(tmp_path, unit=unit)
     df_out = k.surveys[0].df
 
-    coil_cols = [c for c in df_out.columns if c.startswith("HCP") and not c.endswith("_quad")]
+    coil_cols = [c for c in df_out.columns
+                 if em_instruments.is_coil_column(c) and not c.endswith(("_quad", "_inph"))]
     if not coil_cols:
         raise ValueError(f"emagpy did not produce any ECa coil columns for {raw_csv_path}")
 
@@ -149,7 +154,7 @@ def plot_initial_model(em_dir: str, tdr_dir: str, coord_file: str,
     plt.close(fig1)
 
     fig2, ax2 = plt.subplots(figsize=(7, 6))
-    _scatter_map(ax2, df_swc["utm_x"], df_swc["utm_y"], df_swc["swc"], cmap="Blues",
+    _scatter_map(ax2, df_swc["utm_x"], df_swc["utm_y"], df_swc["swc"], cmap="cmc.roma",
                  cbar_label="SWC [m3/m3]", title="Soil Water Content (TDR, mean over depth & time)",
                  vmin=0.0, vmax=swc_vmax)
     fig2.tight_layout()
@@ -160,7 +165,7 @@ def plot_initial_model(em_dir: str, tdr_dir: str, coord_file: str,
     fig3, (axA, axB) = plt.subplots(1, 2, figsize=(14, 6))
     _scatter_map(axA, df_eca["x"], df_eca["y"], df_eca["eca"], cmap="plasma",
                  cbar_label="ECa [mS/m]", title=f"ECa — {em_date.date()}")
-    _scatter_map(axB, df_swc["utm_x"], df_swc["utm_y"], df_swc["swc"], cmap="Blues",
+    _scatter_map(axB, df_swc["utm_x"], df_swc["utm_y"], df_swc["swc"], cmap="cmc.roma",
                  cbar_label="SWC [m3/m3]", title="SWC (TDR, mean over depth & time)",
                  vmin=0.0, vmax=swc_vmax)
     fig3.suptitle("Initial Model — Raw Field Inputs", fontsize=13)

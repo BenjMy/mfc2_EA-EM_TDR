@@ -234,6 +234,10 @@ def parse_report(path: str, use_manifest: bool = True) -> dict:
         return _first_number(metrics.get(key)) if key in metrics else default
 
     out["final_rmse"] = m("Final RMSE (Step 5)")
+    # RMSE in context (rmse_context.py); older reports lack these -> derived / nan
+    out["final_rmse_pct"] = m("Final RMSE (% vol)", out["final_rmse"] * 100.0)
+    out["rsr"] = m("Normalised RMSE (RMSE/std, RSR)")
+    out["rmse_rating"] = str(metrics.get("RMSE rating", "")).strip()
     out["cv_mean"] = m("CV map mean (relative uncertainty)")
     out["cv_max"] = m("CV map max")
     out["theta_calc_mean"] = m("theta_calc mean [m³/m³]")
@@ -327,7 +331,7 @@ def _seq_from_output_dir(output_dir: str):
     return int(m.group(1)) if m else None
 
 
-def resolve_ids_to_reports(ids: list[str], log_file: str) -> "OrderedDict[str, dict]":
+def resolve_ids_to_reports(ids: list[str], log_file: "str | list[str]") -> "OrderedDict[str, dict]":
     """
     Look up one or more run identifiers in the shared run-log CSV written
     by ``run_pipeline.py`` (see its ``append_run_log`` / ``DEFAULT_RUN_LOG``)
@@ -360,13 +364,16 @@ def resolve_ids_to_reports(ids: list[str], log_file: str) -> "OrderedDict[str, d
     plain number is ambiguous, or a resolved report_path no longer exists
     on disk.
     """
-    if not os.path.isfile(log_file):
+    files = [log_file] if isinstance(log_file, str) else list(log_file)
+    found = [f for f in files if os.path.isfile(f)]
+    if not found:
         raise FileNotFoundError(
             f"--ids given but run-log CSV not found: {log_file!r} "
             f"(this file is written by run_pipeline.py; pass --log-file "
             f"to point at a different location)."
         )
-    log_df = pd.read_csv(log_file, dtype=str)
+    log_df = pd.concat([pd.read_csv(f, dtype=str) for f in found], ignore_index=True)
+    log_file = found[0] if len(found) == 1 else found
     if "run_id" not in log_df.columns:
         raise ValueError(f"{log_file!r} has no 'run_id' column -- is this a run-log CSV?")
 
@@ -442,6 +449,9 @@ SCALAR_METRIC_ROWS = [
     ("result_line", "Result"),
     ("quality_gate_level", "Quality gate"),
     ("final_rmse", "Final RMSE (Step 5) [m3/m3]"),
+    ("final_rmse_pct", "Final RMSE [% vol]"),
+    ("rsr", "RSR = RMSE / std(observed SWC)"),
+    ("rmse_rating", "RMSE rating"),
     ("cv_mean", "CV map mean"),
     ("cv_max", "CV map max"),
     ("theta_calc_mean", "theta_calc mean [m3/m3]"),
@@ -495,12 +505,16 @@ def _bar_grid(ax, labels, values, ylabel, title, fmt="{:.3f}"):
 
 def plot_rmse_and_cv(parsed, out_dir):
     labels = list(parsed.keys())
-    final_rmse = [parsed[l]["final_rmse"] for l in labels]
+    final_rmse = [parsed[l].get("final_rmse_pct", parsed[l]["final_rmse"] * 100.0) for l in labels]
     cv_mean = [parsed[l]["cv_mean"] for l in labels]
     cv_max = [parsed[l]["cv_max"] for l in labels]
 
     fig, axes = plt.subplots(1, 3, figsize=(4.5 * len(labels) ** 0.3 + 6, 4.2))
-    _bar_grid(axes[0], labels, final_rmse, "RMSE [m3/m3]", "Final RMSE (Step 5)")
+    _bar_grid(axes[0], labels, final_rmse, "RMSE [% vol]", "Final RMSE (Step 5)")
+    _rsr = [parsed[l].get("rsr", float("nan")) for l in labels]
+    if any(np.isfinite(v) for v in _rsr):
+        axes[0].set_title("Final RMSE (Step 5)  [RSR " + ", ".join(
+            "n/a" if not np.isfinite(v) else f"{v:.2f}" for v in _rsr) + "]", fontsize=8)
     _bar_grid(axes[1], labels, cv_mean, "CV (mean)", "Mean CV (relative uncertainty)")
     _bar_grid(axes[2], labels, cv_max, "CV (max)", "Max CV")
     for ax, thresh in zip(axes[1:], [0.30, None]):
@@ -984,10 +998,11 @@ def main() -> None:
                           "(e.g. field_survey_2d:7) to pin one, or pass the full "
                           "run_id string. Styles can be mixed. Combine with "
                           "--reports if given.")
-    ap.add_argument("--log-file", default=OUTPUT_ROOT + "/run_log.csv",
-                     help="Path to the run-log CSV written by run_pipeline.py "
-                          "(default: mfc2_outputs/run_log.csv). Only used when "
-                          "--ids is given.")
+    ap.add_argument("--log-file", nargs="+",
+                     default=[OUTPUT_ROOT + "/run_log.csv", OUTPUT_ROOT + "/run_log_synthetic.csv"],
+                     help="Run-log CSV(s) written by run_pipeline.py "
+                          "(default: mfc2_outputs/run_log.csv and run_log_synthetic.csv). "
+                          "Only used when --ids is given.")
     ap.add_argument("--labels", nargs="+", default=None,
                      help="Optional scenario labels, same order/count as the "
                           "combined --ids + --reports list. Defaults to the "

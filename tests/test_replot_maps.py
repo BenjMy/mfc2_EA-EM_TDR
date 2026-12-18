@@ -1,0 +1,85 @@
+"""replot_maps: finds the newest map run and redraws the unified maps (no inversion)."""
+import os
+
+import numpy as np
+import pytest
+
+pytest.importorskip("xarray")
+import maps_export as mx
+import replot_maps as rm
+
+
+def _fake_run(root, n, scenario, nt=3, npt=40, nl=3):
+    d = os.path.join(root, f"{n:04d}_{scenario}_map", "output_model")
+    os.makedirs(d)
+    rng = np.random.default_rng(n)
+    th = rng.uniform(0.1, 0.4, (nt, npt, nl))
+    th[:, ::2, :] = np.nan                                   # unmatched reference-grid cells
+    mx.export_maps(os.path.join(d, "maps.nc"), th, rng.uniform(0, 100, npt), rng.uniform(0, 80, npt))
+    return os.path.dirname(d)
+
+
+def test_latest_map_run_picks_highest_number(tmp_path):
+    _fake_run(str(tmp_path), 1, "scn")
+    r2 = _fake_run(str(tmp_path), 2, "scn")
+    os.makedirs(tmp_path / "0003_scn_map")                    # no maps.nc -> ignored
+    assert rm.latest_map_run(str(tmp_path), "scn") == r2
+    assert rm.latest_map_run(str(tmp_path), "other") is None
+
+
+def test_replot_writes_unified_maps(tmp_path):
+    run = _fake_run(str(tmp_path), 1, "scn", nt=2, npt=40, nl=3)
+    out = rm.replot_map_run(run, "scn")
+    names = sorted(os.path.basename(p) for p in out)
+    assert names == sorted(f"map_theta_t{t}_L{l}.png" for t in range(2) for l in range(3))   # no EC / WS in maps.nc
+    assert all(os.path.getsize(p) > 0 for p in out)
+    assert all(os.path.dirname(p) == os.path.join(run, "replot") for p in out)
+    assert not any(n.startswith("water_content") for n in os.listdir(os.path.join(run, "replot")))
+
+
+def test_load_probe_xy_real_style_file(tmp_path):
+    # real SOILNET file: '[' header lines, 'x;y;z;Pos;Notes', decimal commas, a station without coords
+    f = tmp_path / "coords.csv"
+    f.write_text("[Header]\n[more]\nx;y;z;Pos;Notes\n515542,64;4468241,59;1;Unit 1;a\n"
+                 "515573.54;4468245.77;1;Unit 2;b\n;;1;Unit 3;no coords\n")
+    x, y = rm.load_probe_xy(str(f))
+    assert np.allclose(x, [515542.64, 515573.54]) and np.allclose(y, [4468241.59, 4468245.77])
+    g = tmp_path / "syn.csv"
+    g.write_text("Pos;x;y\nUnit 1;1.5;2.5\n")
+    assert np.allclose(rm.load_probe_xy(str(g))[0], [1.5])
+    assert rm.load_probe_xy(str(tmp_path / "missing.csv")) is None
+
+
+def test_epoch_labels_sorted_by_date_and_count_checked(tmp_path):
+    for n, d in [(2, "291020"), (1, "040820"), (3, "151220")]:
+        (tmp_path / f"{n}_ALENTO_{d}.csv").write_text("X;Y\n")
+    assert rm.epoch_labels(str(tmp_path), 3) == ["2020-08-04", "2020-10-29", "2020-12-15"]
+    assert rm.epoch_labels(str(tmp_path), 7) is None            # count mismatch -> default labels
+    assert rm.epoch_labels(None, 3) is None
+
+
+def test_replot_with_epoch_labels(tmp_path):
+    run = _fake_run(str(tmp_path), 1, "scn", nt=2)
+    em = tmp_path / "em"; em.mkdir()
+    for n, d in [(1, "040820"), (2, "291020")]:
+        (em / f"{n}_X_{d}.csv").write_text("X;Y\n")
+    out = rm.replot_map_run(run, "scn", em_dir=str(em))
+    assert out and all(os.path.getsize(p) > 0 for p in out)
+
+
+def test_stage_full_is_alias_of_none_and_help_renders(capsys):
+    import argparse
+    import hyp_common as hc
+    ap = argparse.ArgumentParser()
+    hc.add_common_args(ap, default_out_dir="x")
+    assert hc.parse_args(ap, ["--stage", "full"]).stage == "none"
+    assert hc.parse_args(ap, ["--stage", "map", "--plot-map"]).plot_map is True
+    text = ap.format_help()
+    assert "STAGES (--stage)" in text and "WHICH SCRIPT FOR WHICH QUESTION" in text
+
+
+def test_cli_writes_the_maps(tmp_path, capsys):
+    run = _fake_run(str(tmp_path), 1, "scn", nt=2, nl=2)
+    assert rm.main([run]) == 0
+    printed = capsys.readouterr().out
+    assert "map_theta_t1_L1.png" in printed

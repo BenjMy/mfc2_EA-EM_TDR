@@ -14,6 +14,7 @@ import plot_emagpy_diagnostics as pediag
 import plot_solution_diagnostics as psol
 import plot_water_content as pwc
 import swc_uncertainty as swcu
+from plots import layer_grids as lgrid
 from steps._common import resolve_npy_path as _resolve_npy_path
 
 
@@ -38,8 +39,9 @@ def run_step6d_solution_plots(reporter, *, data_source, theta_true_realization,
 
     theta_true_for_plot   = None
     ec_bulk_true_for_plot = None
-    if data_source == "synthetic":
+    if theta_true_realization is not None:           # synthetic run, or synthetic mirror (ground_truth_dir)
         theta_true_for_plot = theta_true_realization
+    if data_source == "synthetic":
         _ec_true_path = _resolve_npy_path("synthetic_time_lapse_ec.npy", output_model_dir, output_dir)
         if os.path.exists(_ec_true_path):
             ec_bulk_true_for_plot = np.load(_ec_true_path)[realization_index]
@@ -159,7 +161,8 @@ def run_step6c_swc_stage_plots(reporter, *, models_clean, averaged_models, selec
     reporter.step("Step 6c", "SWC plots for all pipeline stages")
     reporter.log(" [PIPELINE] STEP 6c: SWC STAGE PLOTS (A/B/C)")
 
-    pwc.plot_swc_ensemble_stages(
+    if utm_x is None:                  # 2-D runs: the maps are maps/*.png (unified_maps.py), no stage XY/XZ maps
+      pwc.plot_swc_ensemble_stages(
         models_clean     = models_clean,
         averaged_models  = averaged_models,
         selected_output  = selected_output,
@@ -215,7 +218,7 @@ def run_step6b_emagpy_plots(reporter, *, em_fnames, mode, selected_output, model
     reporter.log(" [PIPELINE] STEP 6b: emagpy DIAGNOSTIC PLOTS")
     reporter.log(f"            surveys        : {len(em_fnames)}")
     reporter.log(f"            mode           : {mode.upper()}")
-    reporter.log(f"            optimal K      : {selected_output.K}")
+    reporter.log(f"            optimal K_stack: {selected_output.K}")
     reporter.log(f"            ensemble size  : {models_clean.shape[0]}")
 
     # (a) Per-realisation plots — a uniform sample of individual inversions
@@ -258,7 +261,8 @@ def run_step6_water_content(reporter, *, mode, data_source, selected_output, x_t
                             probe_x_coords_utm, probe_y_coords_utm, probe_labels, utm_x, utm_y,
                             output_dir, output_model_dir, scenario_name, timelapse,
                             xy_render_mode, window_m, theta_true_realization,
-                            realization_index, cond_ranges, coils_list, forward_model):
+                            realization_index, cond_ranges, coils_list, forward_model,
+                            theta_limits="percentile"):
     """STEP 6: water-content XZ (always) / XY (2-D) maps; synthetic runs add the truth maps,
     calculated-vs-truth MAE/RMSE maps (metrics logged to the report) and the initial-model-vs-truth
     EC_bulk / ECa diagnostics. Opens "Step 6"; the caller closes it after Steps 6b-6e.
@@ -269,6 +273,37 @@ def run_step6_water_content(reporter, *, mode, data_source, selected_output, x_t
     reporter.log(f"            XZ cross-section : always")
     reporter.log(f"            XY plan view      : {'YES (2-D mode)' if mode == '2d' else 'NO (1-D mode)'}")
     reporter.log("=" * 80)
+
+    if mode == "2d":
+        # 2-D runs: the theta / EC / Waxman-Smits maps are drawn by unified_maps.py (maps/*.png, one style for
+        # every figure); the old XZ / XY water_content_* figures are no longer written. The error metrics that
+        # compare_scenarios.py reads are still logged (pooled over epochs, points and layers).
+        reporter.log("[STEP 6] 2-D mode: water-content maps are maps/map_*_t<epoch>_L<layer>.png (unified_maps.py)")
+        if theta_true_realization is not None:
+            try:
+                import unified_maps as _um
+                met = _um.theta_metrics(np.asarray(pwc._extract_theta_calc(selected_output), float),   # both m3/m3
+                                        theta_true_realization)
+                for ax in ("XZ", "XY"):
+                    reporter.metric(f"Water Content MAE vs Truth ({ax})", f"{met['mae']:.3f} %VWC")
+                    reporter.metric(f"Water Content RMSE vs Truth ({ax})", f"{met['rmse']:.3f} %VWC")
+                reporter.log(f"[STEP 6] theta vs truth, all epochs/points/layers: MAE {met['mae']:.3f}, "
+                             f"RMSE {met['rmse']:.3f} %VWC (both the XZ and the XY metric hold this pooled value)")
+            except Exception as e:
+                reporter.log(f"[STEP 6][WARN] theta metrics vs truth failed: {e}")
+        return
+
+    # Colour limits of the theta maps. "percentile" pools the inverted and the truth
+    # field (synthetic runs) so both figures share one scale; "zero_p98" keeps the
+    # historical per-figure 0..p98 limits.
+    _lim_kwargs = {}
+    if theta_limits == "percentile":
+        _arrays = [pwc._extract_theta_calc(selected_output)]
+        if theta_true_realization is not None:
+            _arrays.append(np.asarray(theta_true_realization, dtype=float) * 100.0)
+        _vmin, _vmax = pwc._theta_color_limits(_arrays, "percentile")
+        _lim_kwargs = dict(theta_vmin=_vmin, theta_vmax=_vmax)
+        reporter.log(f"[STEP 6] theta colour limits (percentile): {_vmin:g} .. {_vmax:g} %VWC")
 
     pwc.plot_from_pipeline(
         selected_output=selected_output,
@@ -298,13 +333,15 @@ def run_step6_water_content(reporter, *, mode, data_source, selected_output, x_t
         # Auto-sizes the extra water_content_xy_{scenario}_imshow.png
         # raster's pixel size to 2 * window_m -- see plot_from_pipeline.
         window_m=window_m,
+        **_lim_kwargs,
     )
 
     # Ground-truth counterpart of the plot above (water_content_xz_<scenario>_truth.png
-    # / water_content_xy_<scenario>_truth.png) -- only available in synthetic mode,
-    # where theta_true_realization is the known ground truth used to generate the
-    # synthetic surveys. No truth exists for real field data, so this is skipped there.
-    if data_source == "synthetic" and theta_true_realization is not None:
+    # / water_content_xy_<scenario>_truth.png) -- available whenever theta_true_realization is
+    # set: synthetic mode (the truth used to generate the surveys) AND the synthetic MIRROR
+    # (real-data branch + scenario.ground_truth_dir, rebuilt by mirror_truth.build_theta_truth).
+    # Real field data has no truth, so theta_true_realization is None and this is skipped.
+    if theta_true_realization is not None:
         try:
             pwc.plot_truth_from_pipeline(
                 theta_true=theta_true_realization,
@@ -327,6 +364,7 @@ def run_step6_water_content(reporter, *, mode, data_source, selected_output, x_t
                 probe_ids=probe_labels,
                 xy_render_mode=xy_render_mode,
                 window_m=window_m,
+                **_lim_kwargs,
             )
             reporter.log(
                 f"[STEP 6] Ground-truth XZ (and XY, if 2-D) water-content "
@@ -380,50 +418,51 @@ def run_step6_water_content(reporter, *, mode, data_source, selected_output, x_t
         # Two flavours: depth-resolved EC_bulk (XZ heatmap, same style as
         # water_content_xz_*.png) and per-coil apparent conductivity (ECa),
         # which isn't depth-resolved so gets its own per-coil panel style.
-        try:
-            _ec_true_path = _resolve_npy_path("synthetic_time_lapse_ec.npy", output_model_dir, output_dir)
-            _eca_true_path = _resolve_npy_path("synthetic_time_lapse_eca.npy", output_model_dir, output_dir)
+        if data_source == "synthetic":      # needs synthetic_time_lapse_ec / _eca.npy (not written for the mirror)
+            try:
+                _ec_true_path = _resolve_npy_path("synthetic_time_lapse_ec.npy", output_model_dir, output_dir)
+                _eca_true_path = _resolve_npy_path("synthetic_time_lapse_eca.npy", output_model_dir, output_dir)
 
-            if os.path.exists(_ec_true_path):
-                _ec_bulk_true = np.load(_ec_true_path)[realization_index]
-                ini_ec_path = pwc.plot_initial_model_vs_true_ec(
-                    cond_ranges=cond_ranges,
-                    depths0=depths0,
-                    x_coords=x_transect,
-                    ec_bulk_true=_ec_bulk_true,
-                    output_dir=output_dir,
-                    scenario_name=scenario_name,
-                    probe_x=probe_x_coords,
-                    probe_depths=probe_depths,
-                )
-                reporter.log(f"[STEP 6] Initial model vs. true EC_bulk -> {ini_ec_path}")
-            else:
-                reporter.log(
-                    "[STEP 6][WARN] 'synthetic_time_lapse_ec.npy' not found; "
-                    "skipping initial-model-vs-true-EC_bulk plot."
-                )
+                if os.path.exists(_ec_true_path):
+                    _ec_bulk_true = np.load(_ec_true_path)[realization_index]
+                    ini_ec_path = pwc.plot_initial_model_vs_true_ec(
+                        cond_ranges=cond_ranges,
+                        depths0=depths0,
+                        x_coords=x_transect,
+                        ec_bulk_true=_ec_bulk_true,
+                        output_dir=output_dir,
+                        scenario_name=scenario_name,
+                        probe_x=probe_x_coords,
+                        probe_depths=probe_depths,
+                    )
+                    reporter.log(f"[STEP 6] Initial model vs. true EC_bulk -> {ini_ec_path}")
+                else:
+                    reporter.log(
+                        "[STEP 6][WARN] 'synthetic_time_lapse_ec.npy' not found; "
+                        "skipping initial-model-vs-true-EC_bulk plot."
+                    )
 
-            if os.path.exists(_eca_true_path):
-                _eca_true = np.load(_eca_true_path)[realization_index]
-                ini_eca_path = pwc.plot_initial_eca_vs_true_eca(
-                    cond_ranges=cond_ranges,
-                    depths0=depths0,
-                    x_coords=x_transect,
-                    eca_true=_eca_true,
-                    coils=coils_list,
-                    output_dir=output_dir,
-                    scenario_name=scenario_name,
-                    forward_model=forward_model,
-                )
-                if ini_eca_path is not None:
-                    reporter.log(f"[STEP 6] Initial model vs. true ECa -> {ini_eca_path}")
-            else:
-                reporter.log(
-                    "[STEP 6][WARN] 'synthetic_time_lapse_eca.npy' not found; "
-                    "skipping initial-model-vs-true-ECa plot."
-                )
-        except Exception as e:
-            reporter.log(f"[STEP 6][WARN] Initial-model-vs-truth diagnostics failed: {e}")
+                if os.path.exists(_eca_true_path):
+                    _eca_true = np.load(_eca_true_path)[realization_index]
+                    ini_eca_path = pwc.plot_initial_eca_vs_true_eca(
+                        cond_ranges=cond_ranges,
+                        depths0=depths0,
+                        x_coords=x_transect,
+                        eca_true=_eca_true,
+                        coils=coils_list,
+                        output_dir=output_dir,
+                        scenario_name=scenario_name,
+                        forward_model=forward_model,
+                    )
+                    if ini_eca_path is not None:
+                        reporter.log(f"[STEP 6] Initial model vs. true ECa -> {ini_eca_path}")
+                else:
+                    reporter.log(
+                        "[STEP 6][WARN] 'synthetic_time_lapse_eca.npy' not found; "
+                        "skipping initial-model-vs-true-ECa plot."
+                    )
+            except Exception as e:
+                reporter.log(f"[STEP 6][WARN] Initial-model-vs-truth diagnostics failed: {e}")
 
 
 def run_step6f_swc_uncertainty(reporter, *, models_clean, ranking, member_fits,
@@ -473,3 +512,56 @@ def run_step6f_swc_uncertainty(reporter, *, models_clean, ranking, member_fits,
         return None
     finally:
         reporter.end_step("Step 6f")
+
+
+def run_step6g_layer_grids(reporter, *, selected_output, theta_true, depths0, x_transect,
+                           utm_x, utm_y, em_fnames, probe_x_coords, probe_x_coords_utm,
+                           probe_y_coords_utm, probe_depths, output_dir, output_model_dir,
+                           scenario_name, window_m, theta_limits="percentile", gt_dir=None):
+    """STEP 6g: layer x survey grids of theta, truth, error and uncertainty
+    (``plots/layer_grids.py``). Runs after Step 6f because it reads ``theta_std_total.npy``.
+    Diagnostic only: never raises.  Returns the list of written paths.
+    """
+    reporter.step("Step 6g", "Layer-by-layer SWC / error maps")
+    try:
+        if utm_x is not None:          # 2-D runs: replaced by unified_maps.py (maps/map_*_t<epoch>_L<layer>.png)
+            reporter.log("[STEP 6g] 2-D mode: layer maps are maps/*.png (unified_maps.py); nothing drawn here")
+            return []
+        calc = pwc._extract_theta_calc(selected_output)
+        std = None
+        std_path = os.path.join(output_model_dir, "theta_std_total.npy")
+        # A run folder is new per run; a missing file just means Step 6f was skipped.
+        if os.path.isfile(std_path):
+            std = np.load(std_path)
+        n_time = calc.shape[0] if calc.ndim == 3 else 1
+        fnames = [em_fnames] if isinstance(em_fnames, (str, os.PathLike)) else list(em_fnames or [])
+        labels = None
+        if len(fnames) == n_time:
+            labels = [os.path.splitext(os.path.basename(str(f)))[0].removeprefix("processed_") for f in fnames]
+        paths = lgrid.write_layer_grids(
+            theta_calc=calc, theta_true=theta_true, theta_std=std,
+            cv_map=getattr(selected_output, "cv_map", None), depths0=depths0,
+            x_transect=x_transect, out_dir=output_dir,
+            scenario_name=scenario_name, survey_labels=labels, probe_x=probe_x_coords,
+            probe_depths=probe_depths, window_m=window_m, theta_limits=theta_limits,
+            log=reporter.log)
+        try:
+            n_points, n_layers = calc.shape[-2], calc.shape[-1]
+            ws = lgrid.load_ws_params(output_model_dir, n_points, n_layers)
+            if ws is not None:
+                truth = (lgrid.ws_truth_params(gt_dir, x_transect, np.zeros(n_points), depths0)
+                         if gt_dir else None)
+                paths += lgrid.write_ws_grids(
+                    params=ws[0], fallback=ws[1], truth=truth, depths0=depths0,
+                    out_dir=output_dir, scenario_name=scenario_name, x_transect=x_transect,
+                    window_m=window_m)
+        except Exception as e:  # the theta grids above are kept
+            reporter.log(f"[STEP 6g][WARN] Waxman-Smits maps skipped: {e!r}")
+        for p in paths:
+            reporter.log(f"[STEP 6g] -> {p}")
+        return paths
+    except Exception as e:  # diagnostic only
+        reporter.log(f"[STEP 6g][WARN] layer grids skipped: {e!r}")
+        return []
+    finally:
+        reporter.end_step("Step 6g")

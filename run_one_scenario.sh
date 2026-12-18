@@ -97,6 +97,7 @@ XY_PATCH_SIGMA=""
 DEPTH_DRYING_STRENGTH=""
 PROBE_XYZ=""
 XY_RENDER_MODE=""
+THETA_LIMITS=""
 NUM_SWC_POSITIONS=""
 SWC_DEPTHS=()
 WINDOW_M=""
@@ -104,10 +105,19 @@ BETA=()
 GAMMA=()
 WS_LOCALIZED_BANDWIDTH=""
 WS_LOCALIZED_BANDWIDTH_SWEEP=()
+WS_MAP_CALIBRATION=""
+WS_SPATIAL=""
+K_SELECTION=""
+MCMC_REP=""
+LAYER0_PRIOR=""
+WS_LOCALIZED_MIN_GAIN=""
+PLOT_MAP_VS_TRUTH=""
 EM_FOOTPRINT_DIAGNOSTIC=false
 QUICK=false
 QUICK_EPOCHS=""
 STAGE=""
+EM_NJOBS=""
+NO_ETA_BENCHMARK=false
 CALIBRATION=""
 LOG_FILE=""
 TRAIN_VAL_SPLIT=""
@@ -211,10 +221,14 @@ Probe placement and XY plot rendering:
                           --swc-depths for BOTH 1-D and 2-D mode -- each
                           row becomes one probe at its literal (x, y, z).
       --xy-render-mode {scatter,imshow}
-                          Rendering for XY plan-view plots (2-D mode only).
-                          'scatter' (default) draws one square per
-                          measurement point; 'imshow' interpolates onto a
-                          smooth raster (scipy.griddata).
+                          Ignored for the XY water-content maps: they are
+                          always binned-pixel imshow rasters (automatic
+                          pixel size).
+      --theta-limits {percentile,zero_p98}
+                          Colour limits of the water-content maps.
+                          'percentile' (default): 10th-90th percentile of
+                          the data, shared by inverted and ground-truth
+                          figures. 'zero_p98': 0 to the 98th percentile.
 
 SWC / TDR sensor options (override the scenario JSON's sensor network):
       --num-swc-positions N
@@ -266,7 +280,15 @@ Inversion options (override the scenario JSON's param_grid / gamma):
                           '*_calibrate' run folder. Default: newest
                           '*_calibrate' run under the scenario's output_dir.
       --log-file PATH     Shared run-log CSV that gets one row per run.
-                          Default: mfc2_outputs/run_log.csv.
+                          Default: mfc2_outputs/run_log.csv for field data,
+                          mfc2_outputs/run_log_synthetic.csv for synthetic
+                          scenarios and synthetic mirrors.
+      --em-njobs {auto,N} Step 1 speed: cores per EM inversion task (points of
+                          one task split across cores). Default auto: only
+                          when there are fewer tasks than cores (typically
+                          --stage map); always 1 for ROPE and beta != 0.
+      --no-eta-benchmark  Skip the ~3-point benchmark that prints the upfront
+                          Step-1 time estimate (the live ETA line stays).
       --quick-epochs N    With --quick (real data only): also keep only
                           N evenly spaced survey epochs (first and last
                           always included), e.g. 3 of 7 -> 12 tasks.
@@ -289,6 +311,54 @@ Inversion options (override the scenario JSON's param_grid / gamma):
                           --ws-localized-bandwidth / scenario value.
                           Overrides 'ws_localized_bandwidth_sweep' in
                           the scenario config.
+      --ws-spatial {global,localized}
+                          Calibration unit of the maps; supersedes --ws-map-calibration.
+                          global / localized = the same as --ws-map-calibration (the old
+                          names pooled / kernel are still accepted).
+                          (voronoi / idw per-station variants are a comparison diagnostic only,
+                          not selectable; see ws_spatial.py.)
+      --ws-map-calibration {localized,global}
+                          Waxman-Smits calibration behind the water-content
+                          MAPS. 'localized' (DEFAULT): every EM point is
+                          converted EC -> theta with the parameters of the
+                          kernel-localized fit at that point (bandwidth from
+                          --ws-localized-bandwidth / the sweep / the calibrate
+                          run / the scenario); points with no probe within
+                          2c use the global per-horizon fit. If no bandwidth
+                          is available the maps are global (logged).
+                          'global': one parameter set per horizon, the
+                          pooled fit of Steps 2-5 -- use it when the field is
+                          homogeneous. K and the Step 5 RMSE are global in
+                          both modes. Extra outputs in output_model/ when
+                          localized: theta_calc_global.npy,
+                          ws_localized_params.npy, ws_localized_fallback.npy.
+      --k-selection {global,localized-loo}
+                          How Step 5 selects the stack depth K_stack (the number of
+                          top-ranked ensemble members that are averaged; NOT the
+                          number of free Waxman-Smits parameters). 'global'
+                          (default): minimum probe RMSE of the pooled per-horizon fit.
+                          'localized-loo': minimum leave-one-probe-out RMSE of the
+                          kernel-localized fit; needs a bandwidth (--ws-localized-
+                          bandwidth or the scenario's), else it falls back to global
+                          (logged). Passed to run_pipeline.py.
+      --mcmc-rep N        Repetitions of the spotpy sampler (EMagPy 'rep') per measurement point
+                          for MCMC / DREAM / SCEUA / ROPE, an integer >= 100. Default:
+                          MCMC 500, DREAM 500, SCEUA 1000; ROPE keeps EMagPy's 100.
+                          Overrides 'mcmc_rep' in the scenario.
+      --plot-map-vs-truth {auto,off}
+                          'auto' (default): at the end of a synthetic-MIRROR run (scenario with
+                          ground_truth_dir) draw plot_map_vs_truth.py's figure (one per layer) into
+                          the run folder; 'off': don't. Never stops a run.
+      --ws-localized-min-gain PCT
+                          With a bandwidth sweep, keep the localized calibration only if the best
+                          candidate's leave-one-probe-out RMSE is at least PCT % lower than the
+                          largest candidate's; otherwise the maps use the global fit. 3 is a
+                          sensible value. Default: always use the CV pick.
+      --layer0-prior {off,tdr}
+                          'tdr': before Step 2 constrain the EC of the top layer with the TDR
+                          (layer0_prior.py: K from layer 1 through Waxman-Smits, EC0 = f(EC1)
+                          learned at the stations). Two layers, CS, fixed depth and TDR in both
+                          layers only; otherwise skipped with a warning. Default off.
       --em-footprint-diagnostic
                           Compute a McNeill-type depth-weighted "effective
                           EM theta" per probe and report its discrepancy
@@ -346,9 +416,12 @@ Localization diagnostic (Step 2 kernel-localized WS calibration):
       calibration: instead of one flat Waxman-Smits parameter set per
       soil horizon, it fits a separate set at every EM point, weighting
       nearby TDR probes more heavily (Gaspari-Cohn kernel, radius 'c').
-      It never replaces Step 2 and never changes Steps 3-5 -- it only
-      adds 'petro_calibration_localized.png' (and, in 2-D mode, a
-      sigma_s(x, y) map) to the output directory.
+      It never replaces Step 2 and never changes the ranking / K / RMSE of
+      Steps 3-5. It adds 'petro_calibration_localized.png' (and, in 2-D
+      mode, a sigma_s(x, y) map) to the output directory, and -- unless
+      --ws-map-calibration global is given -- the same bandwidth is used
+      to convert EC to theta in the maps (global fit outside 2c of any
+      probe).
 
       DEFAULT: OFF. Set it either in the scenario JSON (bandwidth stays
       tied to that scenario's own probe geometry, reproducible across
@@ -628,6 +701,45 @@ while [[ $# -gt 0 ]]; do
             done
             [[ ${#WS_LOCALIZED_BANDWIDTH_SWEEP[@]} -ge 1 ]] || die "--ws-localized-bandwidth-sweep requires at least one value"
             ;;
+        --ws-map-calibration)
+            WS_MAP_CALIBRATION="${2:?'--ws-map-calibration requires localized or global'}"
+            [[ "${WS_MAP_CALIBRATION}" == "localized" || "${WS_MAP_CALIBRATION}" == "global" ]] \
+                || die "--ws-map-calibration must be 'localized' or 'global', got '${WS_MAP_CALIBRATION}'"
+            shift 2 ;;
+        --ws-spatial)
+            WS_SPATIAL="${2:?'--ws-spatial requires global or localized'}"
+            case "${WS_SPATIAL}" in            # old names (before 2026-11-20)
+                pooled) echo "[WARN] --ws-spatial pooled was renamed global" >&2; WS_SPATIAL=global ;;
+                kernel) echo "[WARN] --ws-spatial kernel was renamed localized" >&2; WS_SPATIAL=localized ;;
+            esac
+            [[ "${WS_SPATIAL}" =~ ^(global|localized)$ ]] \
+                || die "--ws-spatial must be global or localized, got '${WS_SPATIAL}' (voronoi / idw are comparison-only, not selectable)"
+            shift 2 ;;
+        --plot-map-vs-truth)
+            PLOT_MAP_VS_TRUTH="${2:?'--plot-map-vs-truth requires auto or off'}"
+            [[ "${PLOT_MAP_VS_TRUTH}" == "auto" || "${PLOT_MAP_VS_TRUTH}" == "off" ]] \
+                || die "--plot-map-vs-truth must be 'auto' or 'off', got '${PLOT_MAP_VS_TRUTH}'"
+            shift 2 ;;
+        --ws-localized-min-gain)
+            WS_LOCALIZED_MIN_GAIN="${2:?'--ws-localized-min-gain requires a percentage'}"
+            [[ "${WS_LOCALIZED_MIN_GAIN}" =~ ^[0-9]*\.?[0-9]+$ ]] \
+                || die "--ws-localized-min-gain must be a number >= 0, got '${WS_LOCALIZED_MIN_GAIN}'"
+            shift 2 ;;
+        --layer0-prior)
+            LAYER0_PRIOR="${2:?'--layer0-prior requires off or tdr'}"
+            [[ "${LAYER0_PRIOR}" == "off" || "${LAYER0_PRIOR}" == "tdr" ]] \
+                || die "--layer0-prior must be 'off' or 'tdr', got '${LAYER0_PRIOR}'"
+            shift 2 ;;
+        --mcmc-rep)
+            MCMC_REP="${2:?'--mcmc-rep requires an integer >= 100'}"
+            [[ "${MCMC_REP}" =~ ^[0-9]+$ && "${MCMC_REP}" -ge 100 ]] \
+                || die "--mcmc-rep must be an integer >= 100, got '${MCMC_REP}'"
+            shift 2 ;;
+        --k-selection)
+            K_SELECTION="${2:?'--k-selection requires global or localized-loo'}"
+            [[ "${K_SELECTION}" == "global" || "${K_SELECTION}" == "localized-loo" ]] \
+                || die "--k-selection must be 'global' or 'localized-loo', got '${K_SELECTION}'"
+            shift 2 ;;
         --train-val-split)
             TRAIN_VAL_SPLIT="${2:?'--train-val-split requires a method'}"
             case "${TRAIN_VAL_SPLIT}" in
@@ -648,6 +760,12 @@ while [[ $# -gt 0 ]]; do
             CALIBRATION="${2:?'--calibration requires a path'}"; shift 2 ;;
         --log-file)
             LOG_FILE="${2:?'--log-file requires a path'}"; shift 2 ;;
+        --em-njobs)
+            EM_NJOBS="${2:?'--em-njobs requires auto or an integer >= 1'}"
+            [[ "${EM_NJOBS}" == "auto" || "${EM_NJOBS}" =~ ^[1-9][0-9]*$ ]] \
+                || die "--em-njobs must be 'auto' or an integer >= 1, got '${EM_NJOBS}'"
+            shift 2 ;;
+        --no-eta-benchmark) NO_ETA_BENCHMARK=true; shift ;;
         --quick-epochs)
             QUICK_EPOCHS="${2:?'--quick-epochs requires a positive integer'}"
             [[ "${QUICK_EPOCHS}" =~ ^[1-9][0-9]*$ ]] \
@@ -670,6 +788,11 @@ while [[ $# -gt 0 ]]; do
             XY_RENDER_MODE="${2:?'--xy-render-mode requires scatter or imshow'}"
             [[ "${XY_RENDER_MODE}" == "scatter" || "${XY_RENDER_MODE}" == "imshow" ]] \
                 || die "--xy-render-mode must be 'scatter' or 'imshow', got '${XY_RENDER_MODE}'"
+            shift 2 ;;
+        --theta-limits)
+            THETA_LIMITS="${2:?'--theta-limits requires zero_p98 or percentile'}"
+            [[ "${THETA_LIMITS}" == "zero_p98" || "${THETA_LIMITS}" == "percentile" ]] \
+                || die "--theta-limits must be 'zero_p98' or 'percentile', got '${THETA_LIMITS}'"
             shift 2 ;;
         -h|--help)  usage; exit 0 ;;
         *) die "Unknown option: $1  (run with --help for usage)" ;;
@@ -970,6 +1093,9 @@ PLOT_ARGS=()
 if [[ -n "${XY_RENDER_MODE}" ]]; then
     PLOT_ARGS+=(--xy-render-mode "${XY_RENDER_MODE}")
 fi
+if [[ -n "${THETA_LIMITS}" ]]; then
+    PLOT_ARGS+=(--theta-limits "${THETA_LIMITS}")
+fi
 
 INVERSION_OVERRIDE_ARGS=()
 if [[ ${#BETA[@]} -gt 0 ]]; then
@@ -983,6 +1109,27 @@ if [[ -n "${WS_LOCALIZED_BANDWIDTH}" ]]; then
 fi
 if [[ ${#WS_LOCALIZED_BANDWIDTH_SWEEP[@]} -gt 0 ]]; then
     INVERSION_OVERRIDE_ARGS+=(--ws-localized-bandwidth-sweep "${WS_LOCALIZED_BANDWIDTH_SWEEP[@]}")
+fi
+if [[ -n "${WS_MAP_CALIBRATION}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--ws-map-calibration "${WS_MAP_CALIBRATION}")
+fi
+if [[ -n "${WS_SPATIAL}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--ws-spatial "${WS_SPATIAL}")
+fi
+if [[ -n "${PLOT_MAP_VS_TRUTH}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--plot-map-vs-truth "${PLOT_MAP_VS_TRUTH}")
+fi
+if [[ -n "${WS_LOCALIZED_MIN_GAIN}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--ws-localized-min-gain "${WS_LOCALIZED_MIN_GAIN}")
+fi
+if [[ -n "${LAYER0_PRIOR}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--layer0-prior "${LAYER0_PRIOR}")
+fi
+if [[ -n "${MCMC_REP}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--mcmc-rep "${MCMC_REP}")
+fi
+if [[ -n "${K_SELECTION}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--k-selection "${K_SELECTION}")
 fi
 
 TRAIN_VAL_ARGS=()
@@ -1005,6 +1152,9 @@ fi
 if [[ "${STAGE}" == "map" ]] && ${QUICK}; then
     die "--stage map cannot be combined with --quick"
 fi
+SPEED_ARGS=()
+[[ -n "${EM_NJOBS}" ]] && SPEED_ARGS+=(--em-njobs "${EM_NJOBS}")
+[[ "${NO_ETA_BENCHMARK}" == true ]] && SPEED_ARGS+=(--no-eta-benchmark)
 STAGE_ARGS=()
 [[ -n "${STAGE}" ]] && STAGE_ARGS+=(--stage "${STAGE}")
 [[ -n "${CALIBRATION}" ]] && STAGE_ARGS+=(--calibration "${CALIBRATION}")
@@ -1089,6 +1239,13 @@ cat >> "${HEADER_TMP}" << MDEOF
 | gamma | \`${GAMMA[*]:-scenario default}\` |
 | ws-localized-bandwidth | \`${WS_LOCALIZED_BANDWIDTH:-scenario default (or disabled)}\` |
 | ws-localized-bandwidth-sweep | \`${WS_LOCALIZED_BANDWIDTH_SWEEP[*]:-scenario default (or disabled)}\` |
+| ws-map-calibration | \`${WS_MAP_CALIBRATION:-localized (default)}\` |
+| ws-spatial | \`${WS_SPATIAL:-(not set: ws-map-calibration decides)}\` |
+| k-selection | \`${K_SELECTION:-global (default)}\` |
+| mcmc-rep | \`${MCMC_REP:-scenario / sampler default}\` |
+| layer0-prior | \`${LAYER0_PRIOR:-scenario default (off)}\` |
+| plot-map-vs-truth | \`${PLOT_MAP_VS_TRUTH:-scenario default (auto)}\` |
+| ws-localized-min-gain | \`${WS_LOCALIZED_MIN_GAIN:-scenario default (off)}\` |
 | train-val-split | \`${TRAIN_VAL_SPLIT:-scenario default (or off)}\` |
 | em-footprint-diagnostic | \`${EM_FOOTPRINT_DIAGNOSTIC}\` |
 | quick | \`${QUICK}${QUICK_EPOCHS:+ (epochs=${QUICK_EPOCHS})}\` |
@@ -1122,6 +1279,7 @@ set +e
     "${EM_FOOTPRINT_ARGS[@]+"${EM_FOOTPRINT_ARGS[@]}"}" \
     "${QUICK_ARGS[@]+"${QUICK_ARGS[@]}"}" \
     "${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}" \
+    "${SPEED_ARGS[@]+"${SPEED_ARGS[@]}"}" \
     "${LOG_ARGS[@]+"${LOG_ARGS[@]}"}" \
     "${CONFIG_ARG[@]+"${CONFIG_ARG[@]}"}" \
     2>&1 | tee "${RUN_LOG_TMP}"

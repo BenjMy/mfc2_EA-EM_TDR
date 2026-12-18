@@ -19,12 +19,36 @@ import geometry_utils
 # ==========================================================================
 # DIAGNOSTIC PLOTTING FUNCTIONS FOR SYNTHETIC TDR DATA
 # ==========================================================================
+def _draw_ws_truth(ax, ec_line, horizons, colors, ws_truth, baseline_only: bool = False) -> None:
+    """True Waxman-Smits curve of a synthetic run (dash-dot) for the plotted horizons.
+
+    ``ws_truth`` is the Step 0 ``{layer: {a, m, sigma_w, sigma_s}}`` table (None / empty on real data:
+    nothing is drawn).  Horizons with the same truth share one curve (black when all of them do).
+    ``baseline_only``: the truth also varies along x, so the table is just the per-layer baseline.
+    """
+    names = ("a", "m", "sigma_w", "sigma_s")
+    table = {int(l): tuple(float(p[n]) for n in names) for l, p in (ws_truth or {}).items()}
+    groups: dict = {}
+    for h in horizons:
+        if h in table:
+            groups.setdefault(table[h], []).append(h)
+    for values, hzs in groups.items():
+        shared_by_all = len(groups) == 1 and len(hzs) > 1
+        label = "Truth" + (" baseline" if baseline_only else "") + " Hz " + ",".join(str(h) for h in hzs)
+        ax.plot(ec_line, EMmethod.waxman_smits_theta(ec_line, *values),
+                color="black" if shared_by_all else colors[hzs[0]], linestyle="-.", linewidth=1.8, zorder=3.5,
+                label=f"{label} (a={values[0]:.2f}, m={values[1]:.2f}, "
+                      f"\u03c3_w={values[2]:.1f}, \u03c3_s={values[3]:.1f})")
+
+
 def plot_petrophysical_calibration(
     ec_values: np.ndarray,
     theta_obs: np.ndarray,
     petro_fit: EMmethod.PetroFit,
     output_path: str = OUTPUT_ROOT + "/petro_calibration.png",
-    probe_layer_indices: np.ndarray = None  # <-- Añadimos este parámetro
+    probe_layer_indices: np.ndarray = None,  # <-- Añadimos este parámetro
+    ws_truth: dict | None = None,
+    ws_truth_baseline_only: bool = False,
 ) -> None:
     """
     Plots the cross-plot of Inverted EC vs. Synthetic TDR Water Content using
@@ -127,6 +151,9 @@ def plot_petrophysical_calibration(
                     f'Hz {hz.horizon} — UNCALIBRATED (prior only, no TDR probe)'
                 )
             )
+
+    _draw_ws_truth(ax, ec_line, [hz.horizon for hz in petro_fit.horizon_fits], colors,
+                   ws_truth, ws_truth_baseline_only)
 
     # Configuración estética
     ax.set_title("Step 2: Petrophysical Parameter Alignment (Waxman-Smits)", fontsize=12, pad=12)
@@ -1025,6 +1052,8 @@ def run_petro(
     theta_obs_std: float | Sequence[float] | None = None,
     sensor_ids: Sequence[str] | None = None,
     ws_bounds: dict | None = None,
+    ws_truth: dict | None = None,
+    ws_truth_baseline_only: bool = False,
 ) -> list[EMmethod.PetroFit]:
     """
     Run STEP 2: Calibrate petrophysical function using Option A spatial layouts.
@@ -1165,6 +1194,7 @@ def run_petro(
             theta_obs=best_fit.observed_theta,
             petro_fit=best_fit,
             output_path=os.path.join(output_dir, "petro_calibration.png"),
+            ws_truth=ws_truth, ws_truth_baseline_only=ws_truth_baseline_only,
         )
 
         if depths0 is not None:
@@ -1222,6 +1252,8 @@ def plot_petrophysical_calibration_localized_overlay(
     probe_layer_indices: Sequence[int] | None = None,
     probe_y_coords: Sequence[float] | None = None,
     output_path: str = OUTPUT_ROOT + "/petro_calibration_localized_overlay.png",
+    ws_truth: dict | None = None,
+    ws_truth_baseline_only: bool = False,
 ) -> None:
     """
     Probe-level companion to ``petro_calibration.png``: draws the single
@@ -1375,6 +1407,9 @@ def plot_petrophysical_calibration_localized_overlay(
             )
             first_local_label_used = True
 
+    _draw_ws_truth(ax, ec_line_full, [hz.horizon for hz in petro_fit.horizon_fits], colors,
+                   ws_truth, ws_truth_baseline_only)
+
     ax.set_title(
         "Step 2 (localized overlay): global fit vs. each probe's own "
         "kernel-localized fit", fontsize=11, pad=12,
@@ -1409,6 +1444,8 @@ def run_petro_localized(
     global_fit: "EMmethod.PetroFit | None" = None,
     sensor_ids: Sequence[str] | None = None,
     ws_bounds: dict | None = None,
+    ws_truth: dict | None = None,
+    ws_truth_baseline_only: bool = False,
 ) -> list["EMmethod.LocalizedPetroFit"]:
     """
     Step 2, kernel-localized variant (spatial_calibration_alternatives.md
@@ -1633,6 +1670,7 @@ def run_petro_localized(
                 probe_y_coords=probe_y_coords_routed,
                 probe_layer_indices=probe_layer_indices_routed,
                 output_path=os.path.join(output_dir, "petro_calibration_localized_overlay.png"),
+                ws_truth=ws_truth, ws_truth_baseline_only=ws_truth_baseline_only,
             )
         else:
             print(
@@ -1689,6 +1727,73 @@ def plot_bandwidth_sweep(
     plt.savefig(output_path, dpi=200, bbox_inches='tight')
     plt.close()
     print(f"[PLOT] Bandwidth sweep exported to '{output_path}'")
+
+
+DEFAULT_MIN_LOCALIZATION_GAIN = 3.0     # % lower LOO-CV RMSE than the largest candidate
+
+
+def bandwidth_sweep_decision(bandwidths: Sequence[float], loo_rmses: Sequence[float],
+                             min_gain_pct: float = DEFAULT_MIN_LOCALIZATION_GAIN) -> dict:
+    """Should the localized calibration be used, given a leave-one-probe-out bandwidth sweep?
+
+    ``gain`` = how much lower the best candidate's pooled LOO-CV RMSE is than the LARGEST candidate's (a large
+    enough kernel is the global fit), in %. Use the localized calibration only if ``gain >= min_gain_pct``.
+    Evidence (synthetic lens / ramp mirrors): in 8 sweeps (4 mirrors, with and without the layer-0 prior; where the
+    3 % threshold was chosen) the localized map beat the global one only where the gain was 12-23 %, and where it was
+    0-0.7 % localization changed theta RMSE by <= 0.0004 m3/m3 or made it worse. On 3 HELD-OUT mirrors generated
+    afterwards the prediction from the sweep alone was right every time: gains 3.9 % and 6.0 % -> localized better by
+    0.0031 and 0.0065 m3/m3; gain 0 % -> localized changed RMSE by 0.0002 (< 1 %). Still one generator and one MCMC
+    run per mirror: a screening rule, not a guarantee.
+
+    Returns ``dict(use_localized, bandwidth, gain, reason)``; with fewer than 3 finite candidates the CV pick is
+    kept (``use_localized=True``) because there is nothing to judge.
+    """
+    pairs = sorted((float(b), float(r)) for b, r in zip(bandwidths, loo_rmses) if np.isfinite(r))
+    if len(pairs) < 3:
+        best = min(pairs, key=lambda p: p[1])[0] if pairs else None
+        return dict(use_localized=best is not None, bandwidth=best, gain=float("nan"),
+                    reason="fewer than 3 finite candidates: nothing to judge, keeping the CV pick")
+    bw = [b for b, _ in pairs]
+    rm = [r for _, r in pairs]
+    i = int(np.argmin(rm))
+    gain = (rm[-1] - rm[i]) / rm[-1] * 100.0
+    if i == len(pairs) - 1:
+        return dict(use_localized=False, bandwidth=bw[i], gain=0.0,
+                    reason=f"LOO-CV is still falling at the largest candidate (c={bw[-1]:g}): no evidence of "
+                           "spatial variation at the probe spacing")
+    if gain < min_gain_pct:
+        return dict(use_localized=False, bandwidth=bw[i], gain=gain,
+                    reason=f"best c={bw[i]:g} is only {gain:.1f} % better than the largest candidate (c={bw[-1]:g}), "
+                           f"below the {min_gain_pct:g} % threshold")
+    return dict(use_localized=True, bandwidth=bw[i], gain=gain,
+                reason=f"c={bw[i]:g} is {gain:.1f} % better than the largest candidate (c={bw[-1]:g}) "
+                       f"(threshold {min_gain_pct:g} %)")
+
+
+def bandwidth_sweep_hint(bandwidths: Sequence[float], loo_rmses: Sequence[float]) -> str:
+    """One-line reading of a leave-one-probe-out bandwidth sweep ('' if there is nothing to say).
+
+    Heuristic from one set of synthetic tests (see ``bandwidth_sweep_decision``), not a guarantee.
+    """
+    pairs = sorted((float(b), float(r)) for b, r in zip(bandwidths, loo_rmses) if np.isfinite(r))
+    if len(pairs) < 3:
+        return ""
+    bw = [b for b, _ in pairs]
+    rm = [r for _, r in pairs]
+    i = int(np.argmin(rm))
+    d = bandwidth_sweep_decision(bandwidths, loo_rmses)
+    if i == len(pairs) - 1:
+        return (f"LOO-CV is still falling at the LARGEST candidate (c={bw[-1]:g}): the data show no evidence of "
+                "parameters varying at the probe spacing, so the localized map is unlikely to beat the global "
+                "fit. Add larger candidates to confirm, or use the global calibration.")
+    if i == 0:
+        return (f"The SMALLEST candidate (c={bw[0]:g}) is best: add smaller bandwidths (or check the probe "
+                "spacing).")
+    if not d["use_localized"]:
+        return (f"Marginal optimum at c={bw[i]:g} (only {d['gain']:.1f} % lower LOO-CV RMSE than the largest "
+                f"candidate c={bw[-1]:g}): the global calibration is probably as good.")
+    return (f"Interior optimum at c={bw[i]:g} ({d['gain']:.1f} % lower LOO-CV RMSE than the largest candidate "
+            f"c={bw[-1]:g}): the probes support a spatially varying calibration.")
 
 
 def run_bandwidth_sweep(
@@ -1772,6 +1877,9 @@ def run_bandwidth_sweep(
     best = min(valid, key=lambda r: r.loo_rmse)
     print(f"[BANDWIDTH SWEEP] Recommended bandwidth: c={best.bandwidth:g} "
           f"(pooled LOO-CV RMSE={best.loo_rmse:.5f} m³/m³)")
+    _hint = bandwidth_sweep_hint([r.bandwidth for r in sweep_results], [r.loo_rmse for r in sweep_results])
+    if _hint:
+        print(f"[BANDWIDTH SWEEP][HINT] {_hint}")
 
     if generate_plots:
         plot_bandwidth_sweep(

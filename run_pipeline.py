@@ -54,13 +54,18 @@ matplotlib.use("Agg")
 
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor
-from tqdm import tqdm
+import functools
+import progress_eta
 
 import EA_EM_config as cfgpaths  # central input-data paths (datasets)
 
 import em_methodology as EMmethod
+import em_start_models
+import em_options
 import em_subsample
 import geometry_utils
+import localized_mapping as lmap
+import ws_spatial as wss
 import quick_preset
 import stage_split
 import train_val_split as tvs
@@ -84,8 +89,10 @@ import data_synthetic as step0
 import step2_petro as step2
 import step3_average as step3
 import step4_select as step4_5
+from steps import step0b_coverage as steps_step0b
 from steps import step1_diagnostics as steps_step1
 from steps import step3_4_average_recalibrate as steps_step34
+from steps import step5_selection as steps_step5
 from steps import step5b_validation as steps_step5b
 from steps import step5c_footprint as steps_step5c
 from steps import step6_plots as steps_step6  # Phase 6: step functions extracted from main()
@@ -482,7 +489,48 @@ class PipelineReporter:
 # run_manifest.json live in run_log.py. DEFAULT_RUN_LOG / RUN_LOG_COLUMNS /
 # append_run_log keep their old names here for the existing call sites.
 from run_log import (DEFAULT_RUN_LOG, RUN_LOG_COLUMNS, RunLog, git_commit,  # noqa: E402,F401
+                     SYNTHETIC_RUN_LOG, default_run_log, is_synthetic_run,
                      write_run_manifest)
+
+def _validation_log_fields(reporter) -> dict:
+    """Run-log columns of the held-out RMSE (Step 5b metrics; empty without a split)."""
+    try:
+        from rmse_context import parse_leading_number as parse_rmse
+        out = {}
+        for col, name in (("val_rmse_pct", "Validation RMSE (% vol)"),
+                          ("val_rsr", "Validation RSR (RMSE/std of its own SWC obs)")):
+            v = parse_rmse(reporter.get_metric(name))
+            out[col] = "" if v != v else f"{v:.4f}"       # nan -> ""
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _record_rmse_context(reporter, rmse, theta_obs, horizon_fits=None) -> dict:
+    """Report RMSE in % vol + normalised by the std of the measured SWC (rmse_context.py).
+
+    Adds the metrics to the report/manifest and returns the run-log fields. Never
+    raises: a failure here must not stop a finished run.
+    """
+    try:
+        import rmse_context as _rc
+        ctx = _rc.rmse_context(rmse, theta_obs)
+        for _name, _text in _rc.metric_lines(ctx):
+            reporter.metric(_name, _text)
+        reporter.log(f"  RMSE in context          : {ctx['rmse_pct']:.2f} % vol, "
+                     f"RSR (RMSE/std obs) = {ctx['rsr']:.3f}  -> {ctx['rating']}")
+        try:   # per horizon: which horizon carries the error? (TDR only constrains some horizons)
+            _hf = horizon_fits
+            if _hf:
+                for _name, _text in _rc.horizon_metric_lines(_rc.per_horizon_context(_hf)):
+                    reporter.metric(_name, _text)
+        except Exception as _hexc:  # noqa: BLE001
+            reporter.log(f"[RMSE CONTEXT] per-horizon part skipped ({_hexc})")
+        return _rc.log_fields(ctx)
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[RMSE CONTEXT] WARNING: skipped ({_exc})")
+        return {}
+
 
 # Seed of the Step 1 inversion workers (task i uses DEFAULT_INVERSION_SEED + i).
 DEFAULT_INVERSION_SEED = 1234
@@ -687,7 +735,17 @@ def _prepare_real_em_csv(raw_path: str, processed_dir: str, survey_date=None
     rename_map: dict[str, str] = {}   # raw_name -> emagpy_name
     unresolved: list[str] = []
 
-    for emagpy_col, aliases in _COLUMN_VARIANTS.items():
+    # Files that already carry EMagPy-named coil columns (e.g. the CMD Mini-Explorer 6L mirror:
+    # 'HCP0.2f30000h0.1', ECa in mS/m) are passed through as they are; the GEM-2 Q_<f>Hz aliases are then
+    # not required. See em_instruments.py.
+    import em_instruments as _emi
+    native_coils = [c for c in df.columns if _emi.is_coil_column(c)]
+    variants = _COLUMN_VARIANTS
+    if native_coils:
+        variants = {k: v for k, v in _COLUMN_VARIANTS.items() if k in ('x', 'y', 'elevation')}
+        variants.update({c: [c] for c in native_coils})
+
+    for emagpy_col, aliases in variants.items():
         matched = next((a for a in aliases if a in available), None)
         if matched:
             rename_map[matched] = emagpy_col
@@ -742,6 +800,28 @@ def _prepare_real_em_csv(raw_path: str, processed_dir: str, survey_date=None
     return out_path, coord_kind, epsg_used
 
 
+
+
+def _survey_coil_geometries(csv_paths) -> list[tuple[float, str]]:
+    """Distinct (spacing [m], orientation) of the EMagPy coil columns in the first readable survey CSV,
+    in column order ([] if none can be read). GEM-2 real data -> [(1.66, 'HCP')]."""
+    import pandas as pd
+    import em_instruments as _emi
+    for path in csv_paths or []:
+        try:
+            cols = pd.read_csv(path, nrows=0).columns
+        except Exception:
+            continue
+        geoms: list[tuple[float, str]] = []
+        for c in cols:
+            if _emi.is_coil_column(c):
+                d = _emi.parse_coil(c)
+                g = (d["sep"], d["orientation"])
+                if g not in geoms:
+                    geoms.append(g)
+        if geoms:
+            return geoms
+    return []
 
 
 def _check_em_unit_sanity(csv_path: str, em_unit: str,
@@ -1213,7 +1293,8 @@ def _load_real_data(em_dir: str, tdr_dir: str, coord_file: str,
 def _config_fingerprint(depths0, fixed_depths, param_grid, cond_ranges, gamma,
                           drop_coils=None, spatial_match_tolerance_m=None,
                           pin_layers=None, pin_source=None,
-                          em_subsample=None, epochs=None, members=None) -> str:
+                          em_subsample=None, epochs=None, members=None, data_signature=None,
+                          preprocessing=None, start_eca_factors=None) -> str:
     """
     Stable content hash of everything that determines the inversion outputs
     cached in Step 1 (ensemble_cache_*.pkl). Used to auto-invalidate a cache
@@ -1240,6 +1321,9 @@ def _config_fingerprint(depths0, fixed_depths, param_grid, cond_ranges, gamma,
         "drop_coils": drop_coils,
         "spatial_match_tolerance_m": spatial_match_tolerance_m,
     }
+    if start_eca_factors is not None:
+        # Only added when set, so every existing cache keeps its hash.
+        payload["start_eca_factors"] = [float(v) for v in start_eca_factors]
     if pin_layers is not None:
         # Only added when pinning is on, so every existing cache keeps its hash.
         payload["pin_layers"] = [bool(v) for v in pin_layers]
@@ -1254,8 +1338,31 @@ def _config_fingerprint(depths0, fixed_depths, param_grid, cond_ranges, gamma,
         # --stage map: only the calibration-selected members are inverted, so the
         # member set must be part of the key (param_grid alone describes the full grid).
         payload["members"] = [list(m) for m in members]
+    if data_signature:
+        # Only for the synthetic mirror (its files are regenerated in place, e.g. random -> grid layout),
+        # so every real-data cache keeps its hash.
+        payload["data_signature"] = data_signature
+    if preprocessing:
+        # Real mode only: caches built with other EM filters / smoothing are stale.
+        payload["preprocessing"] = preprocessing
     blob = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()[:16]
+
+
+def _mirror_data_signature(em_fnames) -> str | None:
+    """Content hash of the EM files when they belong to the synthetic mirror, else None."""
+    files = [em_fnames] if isinstance(em_fnames, (str, os.PathLike)) else list(em_fnames or [])
+    if not files or not any("synthetic" in os.path.dirname(str(f)).lower() for f in files):
+        return None
+    h = hashlib.sha256()
+    for f in sorted(str(f) for f in files):
+        h.update(os.path.basename(f).encode())
+        try:
+            with open(f, "rb") as fh:
+                h.update(fh.read())
+        except OSError:
+            h.update(b"?")
+    return h.hexdigest()[:16]
 
 
 def _is_timelapse(fnames) -> bool:
@@ -1267,6 +1374,18 @@ def _is_timelapse(fnames) -> bool:
 # item 3) -- kept as a thin alias here so every existing call site below
 # (`_build_inversion_bnds(...)`) keeps working unchanged.
 _build_inversion_bnds = geometry_utils.build_inversion_bnds
+
+
+def pin_field_matrix(x, y, conds0, pin_field) -> np.ndarray:
+    """(n_points, n_layers) start / pinned EC: ``conds0`` everywhere, the pinned layers taken from the
+    nearest point of ``pin_field`` (dict xy (m, 2), ec (m, n_layers), layers [idx])."""
+    from scipy.spatial import cKDTree
+    pts = np.column_stack([np.asarray(x, float), np.asarray(y, float)])
+    _, nn = cKDTree(np.asarray(pin_field["xy"], float)).query(pts)
+    mat = np.tile(np.asarray(conds0, dtype=float), (len(pts), 1))
+    lay = list(pin_field["layers"])
+    mat[:, lay] = np.asarray(pin_field["ec"], float)[nn][:, lay]
+    return mat
 
 
 def _invert_single_worker(args) -> tuple[int, np.ndarray | None, np.ndarray | None, np.ndarray | None, str | None]:
@@ -1360,6 +1479,13 @@ def _invert_single_worker(args) -> tuple[int, np.ndarray | None, np.ndarray | No
         # absent (default) -> all layers free, vector conds0, as before.
         _fixed_conds = invert_kwargs.get("fixed_conds")
         _conds0_matrix = invert_kwargs.get("conds0_matrix")
+        _pin_field = invert_kwargs.get("pin_field")
+        if _pin_field is not None:
+            # scattered pin field -> this survey's own points (nearest neighbour; after any
+            # point filtering, so the rows always match the survey)
+            _sdf = k.surveys[0].df
+            _conds0_matrix = pin_field_matrix(_sdf["x"].to_numpy(float), _sdf["y"].to_numpy(float),
+                                              conds0, _pin_field)
         _init_kwargs = {}
         if _fixed_conds is not None:
             _init_kwargs["fixedConds"] = [bool(f) for f in _fixed_conds]
@@ -1370,7 +1496,7 @@ def _invert_single_worker(args) -> tuple[int, np.ndarray | None, np.ndarray | No
 
         clean_kwargs = {key: v for key, v in invert_kwargs.items()
                         if key not in ("targetProjection", "em_unit", "drop_coils", "inversion_seed",
-                                       "fixed_conds", "conds0_matrix")}
+                                       "fixed_conds", "conds0_matrix", "pin_field")}
         k.invert(**clean_kwargs)
         models_arr = np.asarray(k.models[0])
         depths_arr = np.asarray(k.depths[0])
@@ -1491,6 +1617,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
          gamma: float | None = None,
          probe_xyz_file: str | None = None,
          xy_render_mode: str = "scatter",
+         theta_limits: str = "percentile",
          full_range_gradient: bool | None = None,
          xy_z_blend: float | None = None,
          invert_z_gradient: bool | None = None,
@@ -1502,11 +1629,22 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
          train_val_split_method: str | None = None,
          ws_localized_bandwidth: float | None = None,
          ws_localized_bandwidth_sweep: list[float] | None = None,
+         ws_map_calibration: str | None = None,
+         ws_spatial: str | None = None,
+         ws_spatial_power: float = 2.0,
+         ws_spatial_shrinkage: float = 1.0,
+         k_selection: str | None = None,
+         mcmc_rep: int | None = None,
+         layer0_prior: str | None = None,
+         ws_localized_min_gain: float | None = None,
+         plot_map_vs_truth: str | None = None,
          em_footprint_diagnostic: bool = False,
          quick: bool = False,
          quick_epochs: int | None = None,
          stage: str = "full",
-         calibration: str | None = None):
+         calibration: str | None = None,
+         em_njobs="auto",
+         eta_benchmark: bool = True):
     """
     Run the full EA-EM pipeline.
 
@@ -1643,7 +1781,9 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     log_file : str or None, optional
         Path to the shared run-log CSV that gets one appended row per run
         (see ``append_run_log``). ``None`` (default) uses
-        ``DEFAULT_RUN_LOG`` (``mfc2_outputs/run_log.csv``).
+        ``DEFAULT_RUN_LOG`` (``mfc2_outputs/run_log.csv``) for field data and
+        ``SYNTHETIC_RUN_LOG`` (``mfc2_outputs/run_log_synthetic.csv``) for
+        synthetic scenarios and synthetic mirrors.
     train_val_split_method : str or None, optional
         Split TDR/SWC observations into train (drives Step 2/4 fitting and
         Step 3/5 K-selection) and validation (held out, reported once in
@@ -1666,6 +1806,25 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         the scenario config's ``ws_localized_bandwidth_sweep`` field, or
         skips the sweep if that isn't set either. Overrides the scenario
         value when passed (CLI > scenario, same precedence as beta/gamma).
+    ws_spatial : {"global", "localized"} or None, optional (old names "pooled" / "kernel" accepted)
+        Calibration unit of the maps (supersedes ``ws_map_calibration`` when set). ``voronoi`` / ``idw``
+        (``sigma_s`` fitted per station and spread over the field, ``ws_spatial.py``) are accepted here
+        as a comparison diagnostic only, not on the command line. ``ws_spatial_power`` is the IDW
+        exponent, ``ws_spatial_shrinkage`` the prior weight of a station fit (1 = pooled fit's).
+    ws_map_calibration : {"localized", "global"} or None, optional
+        Waxman-Smits calibration used to convert the optimal EC model to the
+        water-content maps. ``None`` (default) = ``"localized"``: the
+        kernel-localized fit (bandwidth as resolved above) gives every EM point
+        its own (a, m, sigma_w, sigma_s), with the global per-horizon fit where no
+        probe lies within 2*bandwidth. ``"global"`` = one set per horizon. With no
+        bandwidth available the maps are global (logged). See ``localized_mapping.py``.
+    k_selection : {"global", "localized-loo"} or None, optional
+        How Step 5 picks the stack depth K. ``None`` (default) = ``"global"``: minimum
+        probe RMSE of the global per-horizon fit of each stack. ``"localized-loo"``:
+        minimum leave-one-probe-out RMSE of the kernel-localized fit (bandwidth as resolved
+        above; N stacks x n_probes small refits). The global curve is still computed and
+        plotted; the ensemble ranking stays global. Without a bandwidth it falls back to
+        ``"global"`` (logged). See ``localized_mapping.localized_loo_rmse``.
     em_footprint_diagnostic : bool, optional
         Compute a McNeill-type depth-weighted "effective EM theta" per
         probe (see ``em_sensitivity.py``) and report its discrepancy
@@ -1697,6 +1856,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         FIXED_DEPTHS      = cfg.fixed_depths
         PARAM_GRID        = cfg.param_grid
         COND_RANGES       = cfg.cond_ranges
+        START_ECA_FACTORS = getattr(cfg, "start_eca_factors", None)
         GAMMA             = cfg.gamma
         _cache_path_override = cfg.cache_path
         EM_UNIT           = em_unit if em_unit is not None else getattr(cfg, "em_unit", "ppt")
@@ -1714,6 +1874,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             "forwardModel": ["FSlin"],
         }
         COND_RANGES = [[5.0, 250.0], [5.0, 250.0], [10.0], [10.0]]
+        START_ECA_FACTORS = None
         GAMMA             = 0.0
         _cache_path_override = None
         EM_UNIT           = em_unit if em_unit is not None else "ppt"
@@ -1736,6 +1897,11 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     if beta is not None:
         PARAM_GRID = dict(PARAM_GRID)
         PARAM_GRID["beta"] = list(beta)
+    else:
+        # No --beta: the scenario's own beta wins, else the default sweep (em_options.DEFAULT_BETA_SWEEP)
+        # so every run has a beta axis; --quick keeps beta = 0 (smoke test).
+        PARAM_GRID, _beta_src = em_options.apply_default_beta(PARAM_GRID, None, quick=quick)
+        print(f"[PIPELINE] beta (lateral smoothing): {PARAM_GRID.get('beta', [0.0])}  [{_beta_src}]")
     if gamma is not None:
         PARAM_GRID = dict(PARAM_GRID)
         PARAM_GRID["gamma"] = list(gamma)
@@ -1744,6 +1910,16 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     # reconstruction) -- always the first value of the (possibly swept)
     # grid, same convention already used there for alpha/beta.
     GAMMA = PARAM_GRID["gamma"][0]
+
+    LAYER0_PRIOR = str(layer0_prior if layer0_prior is not None else getattr(cfg, "layer0_prior", "off"))
+    PLOT_MAP_VS_TRUTH = str(plot_map_vs_truth if plot_map_vs_truth is not None
+                            else getattr(cfg, "plot_map_vs_truth", "auto"))
+    WS_LOCALIZED_MIN_GAIN = (ws_localized_min_gain if ws_localized_min_gain is not None
+                             else getattr(cfg, "ws_localized_min_gain", None))
+    if mcmc_rep is None:                          # CLI > scenario field > em_options.sampler_rep default
+        mcmc_rep = getattr(cfg, "mcmc_rep", None)
+    if k_selection is None:                       # CLI > scenario field > global (resolve_k_selection)
+        k_selection = getattr(cfg, "k_selection", None)
 
     # --quick: one alpha + one forward model (after the --beta/--gamma
     # overrides so those still apply). PARAM_GRID feeds the cache
@@ -1803,6 +1979,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     # HOMOGENEOUS is True (mutually exclusive, same precedence as
     # step0.generate_time_lapse_dataset's own homogeneous/full_range_gradient
     # branching).
+    # Uniform theta at t0 of the homogeneous truth (scenario field ``homogeneous_theta``; None = legacy 0.05).
+    HOMOGENEOUS_THETA = getattr(cfg, "homogeneous_theta", None) if cfg is not None else None
     FULL_RANGE_GRADIENT = (
         full_range_gradient if full_range_gradient is not None
         else (getattr(cfg, "full_range_gradient", False) if cfg is not None else False)
@@ -1909,7 +2087,10 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
 
     # Initialise run reporter
     # (_scenario_name was already set above, alongside OUTPUT_DIR)
-    LOG_FILE = log_file or DEFAULT_RUN_LOG
+    # Synthetic scenarios and synthetic mirrors log to run_log_synthetic.csv, field data to run_log.csv
+    # (run_log.default_run_log); an explicit --log-file wins.
+    LOG_FILE = log_file or default_run_log(
+        is_synthetic_run(data_source, getattr(cfg, "ground_truth_dir", None) if cfg is not None else None))
     # Announce the resolved output_dir on stdout so a wrapper script (e.g.
     # run_one_scenario.sh) can pick it up and know exactly where this run's
     # files are landing, instead of re-deriving/guessing it independently
@@ -1946,6 +2127,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         "tdr_noise_std":      f"{TDR_NOISE_STD*100:.1f}% vol",
         "realization_index":  REALIZATION_INDEX,
         "fixed_depths":       FIXED_DEPTHS,
+        "beta (lateral smoothing)": str(PARAM_GRID.get("beta", [0.0])),
         "gamma":              str(PARAM_GRID.get("gamma", [GAMMA])),
         "num_swc_positions":  getattr(cfg, "num_swc_positions", 4) if cfg is not None else 4,
         "swc_depths":         (
@@ -1956,7 +2138,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             if (cfg is None or getattr(cfg, "swc_depths", None) is None)
             else str(cfg.swc_depths)
         ),
-        "window_m":           getattr(cfg, "window_m", 1.0) if cfg is not None else 1.0,
+        "window_m":           (window_m if window_m is not None                 # the value really used (--window-m wins)
+                               else (getattr(cfg, "window_m", 1.0) if cfg is not None else 1.0)),
         "alpha_range_log":    str(getattr(cfg, "alpha_range_log", None) if cfg is not None else None),
         "ws_fixed_params":    str(WS_FIXED_PARAMS) if WS_FIXED_PARAMS else "(none — a/m/sigma_w/sigma_s all free)",
         "ws_bounds":          str(WS_BOUNDS_OVERRIDE) if WS_BOUNDS_OVERRIDE else "(defaults — EMmethod.WS_BOUNDS)",
@@ -2014,6 +2197,13 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 em_subsample_cfg=EM_SUBSAMPLE,
                 quick=quick, quick_epochs=quick_epochs,
             )
+            _tdr_keep = getattr(cfg, "tdr_keep_depths", None) if cfg is not None else None
+            if _tdr_keep:
+                _n_obs0 = len(observations_list)
+                observations_list = [o for o in observations_list
+                                     if any(abs(float(o["depth"]) - d) < 1e-6 for d in _tdr_keep)]
+                reporter.log(f"[STEP 0] tdr_keep_depths={_tdr_keep}: kept {len(observations_list)} "
+                             f"of {_n_obs0} TDR observations.")
 
             # -----------------------------------------------------------------------
             # Fold the CRS classification/reprojection + em_unit sanity-check
@@ -2157,6 +2347,18 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
 
             reporter.log(f"           Time steps      : {n_time}")
             reporter.log(f"           Observations    : {len(observations_list)}")
+
+            # Synthetic MIRROR only: scenario.ground_truth_dir -> draw the known truth (theta,
+            # a / m / sigma_w / sigma_s; xy and xz). Display only, never read by Steps 1-6.
+            _gt_dir = getattr(cfg, "ground_truth_dir", None) if cfg is not None else None
+            if _gt_dir:
+                try:
+                    from plots.synthetic_truth import plot_truth_maps
+                    for _p in plot_truth_maps(_gt_dir, os.path.join(OUTPUT_DIR, "truth"),
+                                              coord_file=coord_file, log=reporter.log):
+                        reporter.log(f"[STEP 0] synthetic TRUTH map -> {_p}")
+                except Exception as _exc:  # noqa: BLE001 - a plot must never stop the inversion
+                    reporter.log(f"[STEP 0][WARN] synthetic truth maps failed: {_exc!r}")
             reporter.end_step("Step 0")
 
         else:
@@ -2179,6 +2381,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 depths0=DEPTHS0,
                 cond_ranges=COND_RANGES,
                 homogeneous=HOMOGENEOUS,
+                homogeneous_theta=HOMOGENEOUS_THETA,
                 full_range_gradient=FULL_RANGE_GRADIENT,
                 xy_z_blend=XY_Z_BLEND,
                 invert_z_gradient=INVERT_Z_GRADIENT,
@@ -2384,30 +2587,9 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         #   full inversion has already run.
         # -----------------------------------------------------------------------
         reporter.step("Step 0b", "Early TDR/SWC horizon coverage check")
-        if data_source == "real":
-            _early_probe_depths = sorted({obs["depth"] for obs in observations_list})
-        else:
-            _early_swc_depths_cfg = (
-                getattr(cfg, "swc_depths", None) if cfg is not None else None
-            )
-            _early_probe_depths = (
-                _early_swc_depths_cfg if _early_swc_depths_cfg is not None
-                else synthetic_geometry["layer_centers"]
-            )
-        _coverage_check = EMmethod.check_early_horizon_coverage(
-            probe_depths=_early_probe_depths, depths0=DEPTHS0,
-        )
-        reporter.log(_coverage_check.message)
-        reporter.metric("Early coverage — level", _coverage_check.level)
-        reporter.metric("Early coverage — uncovered horizons", len(_coverage_check.uncovered_horizons))
-        if _coverage_check.level == "WARN":
-            reporter.log(
-                "[PIPELINE][WARN] Proceeding despite incomplete horizon coverage -- "
-                "the affected horizon(s) will fall back to prior/uncalibrated "
-                "Waxman-Smits parameters in Steps 2/4. Consider fixing depths0 or "
-                "the SWC/TDR sensor depths before committing to a full ensemble run "
-                "(re-run with --list / scenario_loader.py <name> to check quickly)."
-            )
+        steps_step0b.run_step0b_coverage(
+            reporter, data_source=data_source, observations_list=observations_list,
+            cfg=cfg, synthetic_geometry=synthetic_geometry, depths0=DEPTHS0)
         reporter.end_step("Step 0b")
 
         # -----------------------------------------------------------------------
@@ -2574,8 +2756,12 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             DEPTHS0, FIXED_DEPTHS, PARAM_GRID, COND_RANGES,
             sorted(PARAM_GRID.get("gamma", [GAMMA])), DROP_COILS,
             spatial_match_tolerance_m=_fingerprint_tolerance,
-            pin_layers=PIN_LAYERS, pin_source=PIN_SOURCE,
+            pin_layers=PIN_LAYERS, pin_source=PIN_SOURCE, start_eca_factors=START_ECA_FACTORS,
             em_subsample=EM_SUBSAMPLE if data_source == "real" else None,
+            data_signature=_mirror_data_signature(EM_FNAMES) if data_source == "real" else None,
+            preprocessing=({"percentile": [FILTER_PERCENTILE_QMIN, FILTER_PERCENTILE_QMAX],
+                            "rolling_mean": ROLLING_MEAN_WINDOW, "smoothed": "coils"}
+                           if data_source == "real" else None),
             epochs=(
                 REAL_DATA_DIAG["epoch_indices"]
                 if (quick and quick_epochs is not None and data_source == "real"
@@ -2732,6 +2918,12 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             gammas         = PARAM_GRID.get("gamma",        [GAMMA])
             methods        = PARAM_GRID.get("method",       ["L-BFGS-B"])
             forward_models = PARAM_GRID.get("forwardModel", ["FSlin"])
+            # MCMC / DREAM / SCEUA ignore the smoothing grid and the start model: an ensemble over them is only
+            # noisy replicates of an expensive sampler, so collapse it (em_options.collapse_sampler_grid).
+            alphas, betas, gammas, _, _sampler_note = em_options.collapse_sampler_grid(
+                alphas, betas, gammas, methods, [None])
+            if _sampler_note:
+                print(f"[INFO] {_sampler_note}")
             combinations   = [(a, b, g, m, f) for a in alphas for b in betas
                               for g in gammas for m in methods for f in forward_models]
             if len(gammas) > 1 and not timelapse:
@@ -2745,9 +2937,17 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             # "all-minima" and "all-maxima" vectors — see EMmethod.build_conductivity_ensemble
             # for the canonical implementation, now reused here so both code paths
             # can never drift out of sync again).
-            cond_sets = EMmethod.build_conductivity_ensemble(COND_RANGES)
-            print(f"[INFO] Starting-conductivity grid: {len(COND_RANGES)} layers -> "
-                  f"{len(cond_sets)} combinations (was 2 before the Cartesian-product fix).")
+            _eca_start = None
+            if START_ECA_FACTORS is not None:
+                # start models at factor x the survey's median ECa (scenario start_eca_factors). cond_sets keep
+                # the FACTORS (they name the members, e.g. for --stage map); the EC values are set per survey below.
+                cond_sets = [[float(f)] * (len(DEPTHS0) + 1) for f in START_ECA_FACTORS]
+                _eca_start = em_start_models.EcaStart(COND_RANGES, EM_UNIT)
+                print(f"[INFO] Starting models: {list(START_ECA_FACTORS)} x each survey's median ECa")
+            else:
+                cond_sets = EMmethod.build_conductivity_ensemble(COND_RANGES)
+                print(f"[INFO] Starting-conductivity grid: {len(COND_RANGES)} layers -> "
+                      f"{len(cond_sets)} combinations (was 2 before the Cartesian-product fix).")
 
             fixed_depths_list = (
                 [FIXED_DEPTHS] * len(DEPTHS0)
@@ -2761,6 +2961,20 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                                               fixed_conds=PIN_LAYERS)
             print(f"[INFO] Inversion bnds (depths+conds, {len(bnds_list)} params): {bnds_list}")
 
+            # Pre-flight: how many layer ECs can this coil set + forward model resolve (em_identifiability.py)?
+            try:
+                import em_identifiability as _emid
+                _f0 = (EM_FNAMES[0] if isinstance(EM_FNAMES, (list, tuple)) else EM_FNAMES)
+                _coils = _emid.coils_of_survey(_f0, EM_UNIT)
+                if DROP_COILS:
+                    _drop = [DROP_COILS] if isinstance(DROP_COILS, str) else list(DROP_COILS)
+                    _coils = [c for c in _coils if c not in _drop]
+                for _fm in PARAM_GRID.get("forwardModel", ["CS"]):
+                    reporter.log("[STEP 1][IDENTIFIABILITY] "
+                                 + _emid.summary_line(_emid.identifiability(DEPTHS0, _coils, _fm)))
+            except Exception as _e:      # a diagnostic only: never stop the run
+                print(f"[STEP 1][IDENTIFIABILITY] skipped: {_e}")
+
             # ---- Optional layer pinning (oracle: pinned EC = synthetic truth) ----
             # Pinned layers keep a per-point EC (n_points, n_layers matrix passed
             # to EMagPy setInit) and are excluded from the optimisation, so the
@@ -2768,14 +2982,32 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             # conductivity grid is collapsed over pinned layers (identical
             # starts would only duplicate tasks).
             _pin_truth_ec = None
+            _pin_fields = None      # per epoch {"xy": (n, 2), "ec": (n, n_layers)}: mapped onto each survey's
+                                    # own points inside the worker (real-data branch / synthetic mirrors)
+            _gt_dir_pin = getattr(cfg, "ground_truth_dir", None) if cfg is not None else None
             if PIN_LAYERS is not None:
-                if PIN_SOURCE == "file":
+                if PIN_SOURCE == "file" and str(PIN_EC_FILE).endswith(".npz"):
+                    # scattered pin field: xy (n, 2) + ec (n_time, n, n_layers), e.g. run_pinned_tdr on a mirror
+                    if not os.path.exists(PIN_EC_FILE):
+                        raise FileNotFoundError(f"pin_source='file': pin_ec_file {PIN_EC_FILE!r} not found.")
+                    _z = np.load(PIN_EC_FILE)
+                    _pin_fields = [{"xy": _z["xy"], "ec": _z["ec"][min(t, _z["ec"].shape[0] - 1)]}
+                                   for t in range(len(EM_FNAMES) if timelapse else 1)]
+                    reporter.log(f"[PIN] pinned-layer EC field read from {PIN_EC_FILE} "
+                                 f"(ec shape {_z['ec'].shape}, nearest-point mapping per survey)")
+                elif PIN_SOURCE == "file":
                     # EC of the pinned layers from an .npy (e.g. TDR-derived, run_pinned_tdr.py)
                     if not PIN_EC_FILE or not os.path.exists(PIN_EC_FILE):
                         raise FileNotFoundError(f"pin_source='file': pin_ec_file {PIN_EC_FILE!r} not found.")
                     _pin_truth_ec = np.load(PIN_EC_FILE)
                     reporter.log(f"[PIN] pinned-layer EC read from {PIN_EC_FILE} "
                                  f"(shape {_pin_truth_ec.shape})")
+                elif data_source == "real" and _gt_dir_pin:
+                    # synthetic MIRROR oracle: the EC that generated the data (ground_truth/*_ec_true.npy)
+                    from mirror_truth import ec_true_fields
+                    _pin_fields = ec_true_fields(_gt_dir_pin, EM_FNAMES if timelapse else [EM_FNAMES], DEPTHS0)
+                    reporter.log(f"[PIN] mirror oracle: pinned-layer EC = ec_true from {_gt_dir_pin} "
+                                 f"({len(_pin_fields)} epoch(s), nearest-point mapping per survey)")
                 else:
                     if data_source != "synthetic":
                         raise ValueError("pin_layers with pin_source='truth' needs synthetic data "
@@ -2785,12 +3017,13 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                     if not os.path.exists(_ec_truth_path):
                         raise FileNotFoundError(f"pin_layers needs {_ec_truth_path} (written by Step 0).")
                     _pin_truth_ec = np.load(_ec_truth_path)[REALIZATION_INDEX]
-                if _pin_truth_ec.ndim == 2:
+                if _pin_truth_ec is not None and _pin_truth_ec.ndim == 2:
                     _pin_truth_ec = _pin_truth_ec[np.newaxis, ...]
                 _n_layers_pin = len(DEPTHS0) + 1
-                if _pin_truth_ec.shape[-1] != _n_layers_pin:
-                    raise ValueError(f"Truth EC has {_pin_truth_ec.shape[-1]} layers, "
-                                     f"expected {_n_layers_pin}.")
+                _pin_nl = (_pin_truth_ec.shape[-1] if _pin_truth_ec is not None
+                           else _pin_fields[0]["ec"].shape[-1])
+                if _pin_nl != _n_layers_pin:
+                    raise ValueError(f"Truth EC has {_pin_nl} layers, expected {_n_layers_pin}.")
                 _pinned_idx = [i for i, f in enumerate(PIN_LAYERS) if f]
                 _seen, _dedup = set(), []
                 for _cs in cond_sets:
@@ -2803,6 +3036,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                       f"{len(cond_sets)} -> {len(_dedup)} starting-conductivity combinations.")
                 cond_sets = _dedup
 
+            if _sampler_note:
+                cond_sets = cond_sets[:1]
             combo_list = []
             for alpha, beta, gamma_val, method, f_model in combinations:
                 for conds0 in cond_sets:
@@ -2824,6 +3059,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             global_task_idx = 0
             for c_idx, (alpha, beta, gamma_val, method, f_model, conds0) in enumerate(combo_list):
                 for t_idx, file_path in enumerate(files_to_process):
+                    _conds0_task = (_eca_start.conds0(file_path, conds0) if _eca_start is not None
+                                    else conds0)
                     invert_kwargs = {
                         "alpha": alpha, "beta": beta, "gamma": gamma_val,
                         "method": method,
@@ -2831,13 +3068,22 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                         "em_unit": EM_UNIT, "drop_coils": DROP_COILS,
                         "bnds": bnds_list,
                     }
+                    _rep = em_options.sampler_rep(method, mcmc_rep)
+                    if _rep is not None:
+                        invert_kwargs["rep"] = _rep
                     if _pin_truth_ec is not None:
                         _truth_t = _pin_truth_ec[min(t_idx, _pin_truth_ec.shape[0] - 1)]
-                        _mat = np.tile(np.asarray(conds0, dtype=float), (_truth_t.shape[0], 1))
+                        _mat = np.tile(np.asarray(_conds0_task, dtype=float), (_truth_t.shape[0], 1))
                         _mat[:, _pinned_idx] = _truth_t[:, _pinned_idx]
                         invert_kwargs["fixed_conds"] = list(PIN_LAYERS)
                         invert_kwargs["conds0_matrix"] = _mat
-                    tasks.append((global_task_idx, file_path, DEPTHS0, conds0,
+                    elif _pin_fields is not None:
+                        _pf = _pin_fields[min(t_idx, len(_pin_fields) - 1)]
+                        invert_kwargs["fixed_conds"] = list(PIN_LAYERS)
+                        invert_kwargs["pin_field"] = {"xy": np.asarray(_pf["xy"], float),
+                                                      "ec": np.asarray(_pf["ec"], float),
+                                                      "layers": list(_pinned_idx)}
+                    tasks.append((global_task_idx, file_path, DEPTHS0, _conds0_task,
                                    fixed_depths_list, invert_kwargs))
                     task_meta[global_task_idx] = {
                         "combo_idx": c_idx, "t_idx": t_idx, "file": file_path,
@@ -2852,7 +3098,34 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 print(f"[QUICK] {len(tasks)} Step-1 tasks "
                       f"({len(combinations)} grid combo(s) x {len(cond_sets)} starting "
                       f"combo(s) x {len(files_to_process)} epoch(s)).")
-            print(f"[INFO] Dispatched {len(tasks)} tasks to parallel pool...")
+            # Point-level parallelism inside each task (EMagPy ``njobs``): only when there are fewer tasks than
+            # cores (typically --stage map) and the method is deterministic; see em_options.resolve_em_njobs.
+            _njobs, _njobs_why = em_options.resolve_em_njobs(
+                em_njobs, n_tasks=len(tasks), methods=[c[3] for c in combo_list], betas=[c[1] for c in combo_list])
+            if _njobs > 1:
+                for _t in tasks:
+                    _t[5]["njobs"] = _njobs
+            print(f"[INFO] EM inversion njobs per task: {_njobs} ({_njobs_why}).")
+            _n_workers = max(1, min(len(tasks), os.cpu_count() or 1))
+            _pts_by_file = {fp: progress_eta.count_csv_points(fp) for fp in dict.fromkeys(t[1] for t in tasks)}
+            _task_points = [_pts_by_file[t[1]] for t in tasks]
+            _stage_label = f"Step 1 | {STAGE}"
+            _set_thr, _kept_thr = progress_eta.limit_worker_threads(_n_workers)
+            if _set_thr:
+                print(f"[INFO] Step-1 workers: 1 BLAS/OpenMP thread each ({', '.join(_set_thr)} set to 1; "
+                      f"export your own value to override).")
+            if _kept_thr:
+                print(f"[WARN] {', '.join(_kept_thr)} is set in your environment: {_n_workers} workers x that many "
+                      f"threads can oversubscribe the machine (a 24-worker run was 5.5 x slower).")
+            _exp_rate = None
+            if eta_benchmark and not quick and len(tasks) > 1:
+                _costs = progress_eta.benchmark_costs(_invert_single_worker, tasks)
+                _exp_rate = progress_eta.expected_rate(_costs, tasks, _task_points, _n_workers, _njobs)
+                _msg = progress_eta.describe_estimate(_costs, tasks, _task_points, _n_workers, _njobs,
+                                                      label=_stage_label)
+                print(_msg if _msg else "[ETA] no upfront estimate (benchmark not possible); live ETA follows.")
+            print(f"[INFO] Dispatched {len(tasks)} tasks to {_n_workers} worker(s) "
+                  f"({sum(_task_points):,} points in total)...")
 
             unordered_results = []
             failed_tasks = []       # list of (task_idx, error_message)
@@ -2866,13 +3139,17 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             # shut down" hangs, not just the matplotlib instance of it.
             # Costs a bit more per-worker startup time; negligible next to
             # the ~11-minute inversion run itself.
-            with ProcessPoolExecutor(mp_context=mp.get_context("spawn")) as executor:
-                results = tqdm(
-                    executor.map(_invert_single_worker, tasks),
-                    total=len(tasks), desc="Inverting Ensembles", unit="task",
-                    ncols=90,
-                    bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]",
-                )
+            _ctx = mp.get_context("spawn")
+            _shared = _ctx.Array("d", len(tasks), lock=False)     # points done per running task (progress line)
+            _tracker = progress_eta.Step1Progress(_stage_label, _task_points, _n_workers, shared=_shared,
+                                                  expected_rate=_exp_rate)
+            _ordered = [t[0] for t in tasks] == list(range(len(tasks)))
+            with ProcessPoolExecutor(max_workers=_n_workers, mp_context=_ctx,
+                                     initializer=progress_eta.init_worker,
+                                     initargs=(_shared if _ordered else None,)) as executor:
+                # EMagPy's own per-point output is filtered in the workers and shown as one progress line.
+                results = progress_eta.run_ordered_progress(
+                    executor, functools.partial(progress_eta.run_filtered, _invert_single_worker), tasks, _tracker)
                 for res in results:
                     t_idx_res, m_res, d_res, p_res, err_res = res
                     unordered_results.append((t_idx_res, m_res, d_res, p_res))
@@ -3183,11 +3460,15 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                     "drop_coils": DROP_COILS,
                     "bnds": bnds_list_diag,
                 }
+                _rep_d = em_options.sampler_rep(meta["method"], mcmc_rep)
+                if _rep_d is not None:
+                    invert_kwargs_diag["rep"] = _rep_d
                 tasks.append((
                     global_task_idx_diag,
                     file_path_diag,
                     DEPTHS0,
-                    meta["conds0"],
+                    (em_start_models.EcaStart(COND_RANGES, EM_UNIT).conds0(file_path_diag, meta["conds0"])
+                     if START_ECA_FACTORS is not None else meta["conds0"]),
                     fixed_depths_list_diag,
                     invert_kwargs_diag,
                 ))
@@ -3222,6 +3503,16 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             )
         except Exception as _e:  # never let a diagnostic dump break a run
             print(f"[ENSEMBLE][WARN] could not save ensemble_members.npz: {_e}")
+        # Coordinates of the reference grid the members live on (real-data / mirror time-lapse): lets an offline
+        # analysis put the members, the CV map and a truth on the same points.
+        try:
+            if REAL_DATA_REFERENCE_XY is not None:
+                np.savez(os.path.join(OUTPUT_MODEL_DIR, "reference_grid.npz"),
+                         x=np.asarray(REAL_DATA_REFERENCE_XY[0], dtype=float),
+                         y=np.asarray(REAL_DATA_REFERENCE_XY[1], dtype=float),
+                         matched_indices=np.asarray(REAL_DATA_MATCHED_INDICES, dtype=int))
+        except Exception as _e:
+            print(f"[ENSEMBLE][WARN] could not save reference_grid.npz: {_e}")
 
         # -----------------------------------------------------------------------
         # MCMC POSTERIOR UNCERTAINTY  (FIX: "use the full MCMC, not just a
@@ -3368,8 +3659,19 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         #   the real-data HCP1.66 geometry (which would be a different,
         #   wrong, geometry for synthetic runs).
         # -----------------------------------------------------------------------
-        if data_source == "real":
-            _COIL_SPACING_M, _COIL_ORIENTATION = 1.66, "HCP"
+        _real_geoms = _survey_coil_geometries(EM_FNAMES) if data_source == "real" else []
+        if data_source == "real" and len(_real_geoms) > 1:
+            # multi-coil instrument (e.g. the CMD Mini-Explorer 6L mirror): several (spacing, orientation)
+            _COIL_ORIENTATION = _real_geoms[0][1]
+            _coil_names = [f"{o}{s:g}" for s, o in _real_geoms]
+            EM_LAYER_WEIGHTS = emsens.layer_weights_multi_coil(EFFECTIVE_DEPTHS0, _coil_names)
+            reporter.log(
+                f"[EM_SENS] McNeill multi-coil AVERAGE weights over {_coil_names} (equal-weighted "
+                f"approximation) over layers {EFFECTIVE_DEPTHS0} + half-space: "
+                f"{np.round(EM_LAYER_WEIGHTS, 4).tolist()}"
+            )
+        elif data_source == "real":
+            _COIL_SPACING_M, _COIL_ORIENTATION = _real_geoms[0] if _real_geoms else (1.66, "HCP")
             EM_LAYER_WEIGHTS = emsens.layer_weights(
                 EFFECTIVE_DEPTHS0, coil_spacing_m=_COIL_SPACING_M, orientation=_COIL_ORIENTATION,
             )
@@ -3668,6 +3970,20 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                   f"{len(x_transect)}-point coordinates as the UTM XY grid "
                   f"(X {x_transect.min():.1f}\u2013{x_transect.max():.1f}, "
                   f"Y {y_transect.min():.1f}\u2013{y_transect.max():.1f}).")
+
+        # Synthetic MIRROR (real-data branch + scenario.ground_truth_dir): rebuild the known theta truth on the
+        # reference grid so Step 6 draws the truth maps and the calculated-vs-truth MAE / RMSE maps like a
+        # data_source == "synthetic" run. Display / scoring only -- Steps 1-5 never see it.
+        _gt_dir_mirror = getattr(cfg, "ground_truth_dir", None) if cfg is not None else None
+        if data_source == "real" and _gt_dir_mirror and theta_true_realization is None:
+            try:
+                from mirror_truth import build_theta_truth
+                theta_true_realization = build_theta_truth(
+                    _gt_dir_mirror, EM_FNAMES, x_transect, y_transect, DEPTHS0, log=reporter.log)
+            except Exception as _exc:  # noqa: BLE001 - a plot must never stop the run
+                theta_true_realization = None
+                reporter.log(f"[STEP 6][WARN] mirror theta truth not built ({_exc!r}); "
+                             "truth maps and truth RMSE / MAE are skipped.")
 
         # ------------------------------------------------------------------
         # SWC sensor count and depths — driven by scenario config, with
@@ -4177,6 +4493,24 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             # Branch-neutral alias — see synthetic-branch comment above.
             CALIB_POSITION_RESULTS = station_position_results
 
+            # A station with no EM point within window_m was matched to the nearest one, however
+            # far. Unless the scenario says otherwise, keep it out of the calibration.
+            if getattr(cfg, "drop_unmatched_stations", True):
+                _far = {i for i, r in enumerate(station_position_results) if r.used_fallback}
+                if _far:
+                    _n_before = len(observations_list)
+                    observations_list = [o for o in observations_list if o['probe_index'] not in _far]
+                    if not observations_list:
+                        raise ValueError(
+                            f"No TDR station has an EM point within window_m = {WINDOW_M} m. Increase "
+                            "window_m or set 'drop_unmatched_stations': false in the scenario.")
+                    theta_obs = np.array([o['swc'] for o in observations_list])
+                    _names = ", ".join(str(probe_table['station_name'].iloc[i]) for i in sorted(_far))
+                    reporter.log(
+                        f"[MATCHING][WARN] left out of the calibration (no EM point within {WINDOW_M} m): "
+                        f"{_names} ({_n_before - len(observations_list)} observation(s))")
+                    reporter.metric("Matching — stations left out (outside window_m)", len(_far))
+
             # For real data mode, extract sample metadata from observations,
             # routing each observation's station-ordinal probe_index through
             # the station -> EM-spatial-index map computed above.
@@ -4332,6 +4666,49 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         # -----------------------------------------------------------------------
         # STEP 2 — WAXMAN-SMITS PETROPHYSICAL CALIBRATION
         # -----------------------------------------------------------------------
+        # -----------------------------------------------------------------------
+        # OPTIONAL: constrain the top-layer EC with the TDR (layer0_prior.py, improvement T2)
+        # The EM data are one datum per point under CS, so the top layer is not identifiable and the inversion leaves
+        # it biased (+10 mS/m on the mirrors). Training TDR only (the validation subset was split off above).
+        # -----------------------------------------------------------------------
+        if LAYER0_PRIOR == "tdr":
+            _l0_why = None
+            _models_arr = np.asarray(models_clean)
+            if _models_arr.ndim != 4 or _models_arr.shape[-1] != 2:
+                _l0_why = f"needs (members, time, points, 2 layers), got shape {_models_arr.shape}"
+            elif not (FIXED_DEPTHS if isinstance(FIXED_DEPTHS, bool) else all(FIXED_DEPTHS)) or len(DEPTHS0) != 1:
+                _l0_why = "needs ONE fixed layer boundary (CS weights are computed for it)"
+            elif probe_layer_indices is None:
+                _l0_why = "the TDR observations carry no layer index"
+            elif LAB_P0 is None or len(LAB_P0) < 2:
+                _l0_why = "the scenario has no lab_p0 (a, m, ...) to link EC and water content"
+            elif not all(str(f).upper() == "CS" for f in PARAM_GRID.get("forwardModel", ["CS"])):
+                _l0_why = "only valid for the CS forward model (the response is linear in the conductivities)"
+            if _l0_why is not None:
+                print(f"[LAYER0 PRIOR][WARN] skipped: {_l0_why}.")
+            else:
+                import layer0_prior as _l0
+                _a, _m = float(LAB_P0[0]), float(LAB_P0[1])
+                models_clean, _l0_info = _l0.refine_ensemble(
+                    _models_arr, np.asarray(sample_positions, dtype=int), np.asarray(sample_times, dtype=int),
+                    np.asarray(probe_layer_indices, dtype=int), np.asarray(theta_obs, dtype=float),
+                    a=_a, m=_m, depth=float(DEPTHS0[0]))
+                try:                                             # raw members, for the before/after figure
+                    np.save(os.path.join(OUTPUT_MODEL_DIR, "ec_members_before_layer0_prior.npy"), _models_arr)
+                except OSError as _e:
+                    print(f"[LAYER0 PRIOR][WARN] could not save the raw members: {_e}")
+                _done = [i for i in _l0_info if "skipped" not in i]
+                print(f"[LAYER0 PRIOR] TDR prior applied to {len(_done)}/{len(_l0_info)} member(s) (a={_a:g}, m={_m:g}): "
+                      + (f"stations={_done[0]['n_stations']}, station-epochs={_done[0]['n_pairs']}, mean K="
+                         f"{_done[0]['k_mean']:.0f} mS/m, ln EC0 = {_done[0]['coef'][0]:+.2f} + {_done[0]['coef'][1]:.2f} "
+                         f"ln EC1" if _done else f"no member had enough TDR ({_l0_info[0].get('skipped')})"))
+                try:
+                    import json as _json
+                    with open(os.path.join(OUTPUT_DIR, "layer0_prior.json"), "w", encoding="utf-8") as _f:
+                        _json.dump(_l0_info, _f, indent=1, default=float)
+                except OSError as _e:
+                    print(f"[LAYER0 PRIOR][WARN] could not write layer0_prior.json: {_e}")
+
         reporter.end_step("Step 1")
 
         reporter.step("Step 2", "Waxman-Smits petrophysical calibration")
@@ -4356,6 +4733,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         )
 
         fits_step2 = step2.run_petro(
+            ws_truth=synthetic_geometry.get("ws_truth_params"),   # None on real data
+            ws_truth_baseline_only=bool(WS_XY_VARIATION),
             models=models_clean, sample_positions=sample_positions,
             sample_times=sample_times, theta_obs=theta_obs,
             depths0=DEPTHS0, output_dir=OUTPUT_DIR,
@@ -4385,11 +4764,14 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             f"max: {np.nanmax(_all_rmse):.5f}  [m³/m³]"
         )
 
+        # Stations actually used (not the config's NUM_POSITIONS: 20 real stations vs 4 positions)
+        _n_stations_used = wss.count_stations(sample_sensor_ids, fallback=NUM_POSITIONS)
+
         # Count SWC sensors per horizon
         _probe_layer_arr = np.array(probe_layer_indices) if probe_layer_indices is not None else None
         reporter.log(
             f"[STEP 2] SWC sensors used for calibration: {len(theta_obs)} total observations "
-            f"across {NUM_POSITIONS} spatial positions × {n_time} time step(s)"
+            f"across {_n_stations_used} stations × {n_time} time step(s)"
         )
         if _probe_layer_arr is not None:
             for _hz in range(_n_horizons):
@@ -4555,6 +4937,19 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 reporter.metric("Step 2 LOCALIZED — sweep candidates evaluated", len(sweep_results))
                 WS_LOCALIZED_BANDWIDTH = _recommended_bandwidth
                 _bandwidth_from_sweep = True
+                if WS_LOCALIZED_MIN_GAIN is not None:
+                    _dec = step2.bandwidth_sweep_decision(
+                        [r.bandwidth for r in sweep_results], [r.loo_rmse for r in sweep_results],
+                        float(WS_LOCALIZED_MIN_GAIN))
+                    reporter.metric("Step 2 LOCALIZED — auto decision",
+                                    ("localized" if _dec["use_localized"] else "global") + f" ({_dec['reason']})")
+                    if _dec["use_localized"]:
+                        reporter.log(f"[STEP 2 LOCALIZED SWEEP] auto: keeping the localized calibration -- {_dec['reason']}.")
+                    else:
+                        reporter.log(f"[STEP 2 LOCALIZED SWEEP] auto: localized calibration NOT used -- {_dec['reason']}; "
+                                     "the maps use the global per-horizon fit.")
+                        WS_LOCALIZED_BANDWIDTH = None
+                        _bandwidth_from_sweep = False
             except Exception as e:
                 # Sweep is a tuning aid only -- never let it fail a run that
                 # would otherwise succeed; fall back to the fixed
@@ -4576,6 +4971,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             )
             try:
                 fits_step2_localized = step2.run_petro_localized(
+                    ws_truth=synthetic_geometry.get("ws_truth_params"),   # None on real data
+                    ws_truth_baseline_only=bool(WS_XY_VARIATION),
                     models=models_clean,
                     sample_positions=sample_positions,
                     sample_times=sample_times,
@@ -4620,7 +5017,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 # the static DEPTHS0, for the same reason EM_LAYER_WEIGHTS
                 # uses it above: it's what this fit's probe routing actually
                 # used.
-                pcd.plot_ws_params_xz(
+                # (2-D mode: the Waxman-Smits maps are maps/*_ws_L<layer>.png, see unified_maps.py)
+                if mode != "2d": pcd.plot_ws_params_xz(
                     horizon_fits=fits_step2_localized[0].horizon_fits,
                     depths0=EFFECTIVE_DEPTHS0,
                     output_dir=OUTPUT_DIR,
@@ -4642,7 +5040,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 # Only meaningful with real (x, y) spread, hence 2-D mode
                 # gating below; in 1-D mode target_y is all zeros and this
                 # would just collapse to a line.
-                if mode == "2d":
+                if False:                  # replaced by unified_maps (maps/*_ws_L<layer>.png)
                     pcd.plot_ws_params_xy(
                         horizon_fits=fits_step2_localized[0].horizon_fits,
                         output_dir=OUTPUT_DIR,
@@ -4696,18 +5094,40 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         # -----------------------------------------------------------------------
         reporter.end_step("Step 4")
 
-        reporter.step("Step 5", "Convergence selection & reliability mapping")
-        reporter.log("\n" + "=" * 80)
-        reporter.log(" [PIPELINE] STEP 5: CONVERGENCE SELECTION & RELIABILITY MAPPING")
-        reporter.log("=" * 80)
+        if ws_localized_bandwidth is not None and not _bandwidth_from_sweep:
+            _map_bw_source = "--ws-localized-bandwidth"
+        elif _bandwidth_from_sweep:
+            _map_bw_source = "LOO-CV sweep"
+        elif STAGE == "map" and CALIBRATION.get("localized_bandwidth") is not None:
+            _map_bw_source = "from the calibration run"
+        else:
+            _map_bw_source = "scenario ws_localized_bandwidth"
 
-        selected_output = step4_5.run_select_assess(
-            models=models_clean, averaged_models=averaged_models, ranking=ranking,
-            sample_positions=sample_positions, sample_times=sample_times,
-            theta_obs=theta_obs, fits_step2=fits_step4,
-            depths0=DEPTHS0, output_dir=OUTPUT_DIR, generate_plots=True,
+        selected_output = steps_step5.run_step5_select(
+            reporter, models_clean=models_clean, averaged_models=averaged_models,
+            ranking=ranking, sample_positions=sample_positions,
+            sample_times=sample_times, theta_obs=theta_obs, fits_step4=fits_step4,
+            depths0=DEPTHS0, output_dir=OUTPUT_DIR,
             probe_layer_indices=probe_layer_indices,
-        )
+            k_selection=k_selection, bandwidth=WS_LOCALIZED_BANDWIDTH, point_x=x_transect,
+            point_y=_localized_y, lab_p0=LAB_P0, fixed_params=WS_FIXED_PARAMS,
+            theta_obs_std=_theta_obs_std_step2, ws_bounds=WS_BOUNDS_OVERRIDE)
+
+        # -----------------------------------------------------------------------
+        # STEP 5 (maps) -- kernel-localized Waxman-Smits for the EC -> theta maps
+        #   Default. K / RMSE stay those of the global Step 4/5 selection; only
+        #   selected_output.theta_calc changes (global fit outside the kernel
+        #   support). Opt out with --ws-map-calibration global. See localized_mapping.py.
+        # -----------------------------------------------------------------------
+        steps_step5.run_step5_localized_mapping(
+            reporter, selected_output=selected_output, averaged_models=averaged_models,
+            requested_mode=ws_map_calibration, bandwidth=WS_LOCALIZED_BANDWIDTH,
+            bandwidth_source=_map_bw_source, point_x=x_transect, point_y=_localized_y,
+            sample_positions=sample_positions, sample_times=sample_times, theta_obs=theta_obs,
+            probe_layer_indices=probe_layer_indices, lab_p0=LAB_P0, fixed_params=WS_FIXED_PARAMS,
+            theta_obs_std=_theta_obs_std_step2, ws_bounds=WS_BOUNDS_OVERRIDE,
+            ws_spatial=ws_spatial, sensor_ids=sample_sensor_ids, output_dir=OUTPUT_DIR,
+            spatial_power=ws_spatial_power, spatial_shrinkage=ws_spatial_shrinkage)
 
         # -----------------------------------------------------------------------
         # STEP 5c — EM FOOTPRINT DISCREPANCY (McNeill depth weighting)
@@ -4743,7 +5163,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 f"localized bandwidth={WS_LOCALIZED_BANDWIDTH!r}. Next: "
                 f"--stage map --calibration '{OUTPUT_DIR}'")
             reporter.args_table("Stage calibrate — members handed to the map stage", {
-                f"rank {m['rank']}": (f"alpha={m['alpha']:.4g}  {m['forwardModel']}  {m['method']}  "
+                f"rank {m['rank']}": (f"alpha={m['alpha']:.4g}  beta={m['beta']:.4g}  gamma={m['gamma']:.4g}  "
+                                      f"{m['forwardModel']}  {m['method']}  "
                                       f"start={m['conds0']}  RMSE={m['rmse']:.5f}")
                 for m in _calib_record["members"]
             })
@@ -4781,105 +5202,16 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         # ------------------------------------------------------------------
         # Report Step 5 selection and uncertainty details
         # ------------------------------------------------------------------
-        _cv = selected_output.cv_map
-        _tc = selected_output.theta_calc
-        reporter.log(
-            f"[STEP 5] Optimal stack depth K = {selected_output.K}  "
-            f"(out of {len(averaged_models)} candidates)"
-        )
-        reporter.log(f"[STEP 5] Minimum RMSE at K={selected_output.K}: {selected_output.rmse:.6f} m³/m³")
+        steps_step5.report_step5_selection(
+            reporter, selected_output=selected_output, n_candidates=len(averaged_models))
 
-        # CV map
-        if _cv.ndim == 3:
-            reporter.log(
-                f"[STEP 5] CV map shape : {_cv.shape}  →  "
-                f"(n_time={_cv.shape[0]}, n_measured_points={_cv.shape[1]}, n_layers={_cv.shape[2]})  "
-                f"— Coefficient of Variation = weighted_std / weighted_mean per cell; "
-                f">1.0 indicates >100 % relative uncertainty"
-            )
-        elif _cv.ndim == 2:
-            reporter.log(
-                f"[STEP 5] CV map shape : {_cv.shape}  →  "
-                f"(n_measured_points={_cv.shape[0]}, n_layers={_cv.shape[1]})  "
-                f"— Coefficient of Variation = weighted_std / weighted_mean per cell"
-            )
-        else:
-            reporter.log(f"[STEP 5] CV map shape : {_cv.shape}")
-
-        reporter.log(
-            f"[STEP 5] CV map stats — mean: {np.nanmean(_cv):.4f}  "
-            f"max: {np.nanmax(_cv):.4f}  "
-            f"fraction of cells with CV>0.5: "
-            f"{100*np.nanmean(_cv > 0.5):.1f} %  "
-            f"(NaN cells, e.g. unmatched real-data time-lapse reference-grid "
-            f"points, excluded from these statistics: "
-            f"{100*np.mean(np.isnan(_cv)):.1f} % of cells are NaN)"
-        )
-
-        # theta_calc
-        if _tc is not None:
-            if _tc.ndim == 3:
-                reporter.log(
-                    f"[STEP 5] theta_calc shape : {_tc.shape}  →  "
-                    f"(n_time={_tc.shape[0]}, n_measured_points={_tc.shape[1]}, n_layers={_tc.shape[2]})  "
-                    f"— predicted VWC [m³/m³] grid at optimal K, derived from EC→θ "
-                    f"via per-horizon Waxman-Smits inversion"
-                )
-            else:
-                reporter.log(f"[STEP 5] theta_calc shape : {_tc.shape}")
-            reporter.log(
-                f"[STEP 5] theta_calc stats — mean: {np.nanmean(_tc):.4f}  "
-                f"min: {np.nanmin(_tc):.4f}  "
-                f"max: {np.nanmax(_tc):.4f}  [m³/m³]"
-            )
-
-        # -----------------------------------------------------------------------
         # PERSIST STEP 4/5 RESULT (theta_calc, cv_map, K, rmse, coverage,
-        # is_calibrated) TO OUTPUT_MODEL_DIR
-        #   Previously this array was only ever plotted, then discarded --
-        #   compare_scenarios.py / plot_truth_comparison.py need it on disk
-        #   as 'theta_calc.npy' next to the synthetic_*.npy truth arrays to
-        #   do calc-vs-truth comparisons. Saving it here makes every run
-        #   self-sufficient for that comparison, synthetic or real, with no
-        #   extra step.
-        # -----------------------------------------------------------------------
-        _step5_capture = {
-            "K": np.array(selected_output.K),
-            "rmse": np.array(selected_output.rmse),
-            "cv_map": np.asarray(selected_output.cv_map),
-        }
-        if _tc is not None:
-            _step5_capture["theta_calc"] = np.asarray(_tc)
-        # Calibration inputs/outputs for pass 2 of the TDR-pinned experiment
-        # (pin_from_tdr.py / run_pinned_tdr.py): train TDR obs + calibrated WS.
-        try:
-            _step5_capture["ws_params"] = np.asarray(selected_output.best_fit.params)
-            _step5_capture["tdr_train_theta"] = np.asarray(theta_obs, dtype=float)
-            _step5_capture["tdr_train_positions"] = np.asarray(sample_positions, dtype=int)
-            _step5_capture["tdr_train_times"] = np.asarray(sample_times, dtype=int)
-            if probe_layer_indices is not None:
-                _step5_capture["tdr_train_layers"] = np.asarray(probe_layer_indices, dtype=int)
-        except Exception as _e:
-            reporter.log(f"[STEP 5][WARN] could not capture WS params / TDR obs: {_e}")
-        if getattr(selected_output, "coverage", None) is not None:
-            _step5_capture["coverage"] = np.asarray(selected_output.coverage)
-        if getattr(selected_output, "best_fit", None) is not None:
-            _step5_capture["is_calibrated"] = np.array(
-                [h.is_calibrated for h in selected_output.best_fit.horizon_fits]
-            )
-        # Optimal RMSE-weighted bulk-EC model (n_time, n_pts, n_layers) -- needed
-        # by plot_validation_1to1.py for the per-horizon EC truth-vs-optimal 1:1.
-        try:
-            _step5_capture["ec_optimal"] = np.asarray(averaged_models[selected_output.K - 1])
-        except Exception as _e:
-            reporter.log(f"[STEP 5][WARN] could not capture ec_optimal: {_e}")
-        for _key, _arr in _step5_capture.items():
-            _path = os.path.join(OUTPUT_MODEL_DIR, f"{_key}.npy")
-            np.save(_path, _arr)
-        reporter.log(
-            f"[STEP 5] Saved Step 4/5 result to '{OUTPUT_MODEL_DIR}': "
-            f"{', '.join(f'{k}.npy' for k in _step5_capture)}"
-        )
+        # is_calibrated, ec_optimal, ...) TO OUTPUT_MODEL_DIR
+        steps_step5.persist_step5_result(
+            reporter, selected_output=selected_output, averaged_models=averaged_models,
+            theta_obs=theta_obs, sample_positions=sample_positions,
+            sample_times=sample_times, probe_layer_indices=probe_layer_indices,
+            output_model_dir=OUTPUT_MODEL_DIR)
 
         # -----------------------------------------------------------------------
         # POST-STEP-5 QUALITY GATE  (report item 4, quality gates)
@@ -4890,41 +5222,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         #   below) so a degraded-but-completed run is visibly distinguishable
         #   from a clean one instead of both reporting "✅ SUCCESS".
         # -----------------------------------------------------------------------
-        quality_gate_result = EMmethod.evaluate_quality_gates(
-            cv_map=selected_output.cv_map,
-            best_fit=selected_output.best_fit,
-            cv_mean_warn_threshold=(
-                getattr(cfg, "quality_gate_cv_mean_warn", 0.3) if cfg is not None else 0.3
-            ),
-            cv_high_threshold=(
-                getattr(cfg, "quality_gate_cv_high_threshold", 1.0) if cfg is not None else 1.0
-            ),
-            cv_high_fraction_warn_threshold=(
-                getattr(cfg, "quality_gate_cv_high_fraction_warn", 0.3) if cfg is not None else 0.3
-            ),
-            require_all_horizons_calibrated=(
-                getattr(cfg, "quality_gate_require_all_horizons_calibrated", True)
-                if cfg is not None else True
-            ),
-        )
-        reporter.log(quality_gate_result.message)
-        reporter.metric("Quality gate level", quality_gate_result.level)
-        reporter.metric("Quality gate — mean CV", f"{quality_gate_result.cv_mean:.4f}")
-        reporter.metric(
-            "Quality gate — CV>threshold fraction",
-            f"{quality_gate_result.cv_high_fraction*100:.1f}%",
-        )
-        reporter.metric(
-            "Quality gate — calibrated horizons",
-            f"{quality_gate_result.n_calibrated_horizons}/{quality_gate_result.n_total_horizons}",
-        )
-        if quality_gate_result.level == "WARN":
-            reporter.log(
-                "[PIPELINE][WARN] Final solution failed one or more quality gates -- "
-                "see 'Quality gate reasons' in the report summary. The run still "
-                "completed and all outputs were written; treat the solution with "
-                "extra caution before relying on it."
-            )
+        quality_gate_result = steps_step5.run_step5_quality_gate(
+            reporter, selected_output=selected_output, cfg=cfg)
 
         reporter.end_step("Step 5")
 
@@ -4946,8 +5245,34 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 fixed_depths=FIXED_DEPTHS,
                 probe_depths_reflect_fitted_interfaces=PROBE_ROUTING_USES_FITTED_DEPTHS,
                 theta_obs_std=_theta_obs_std_step2)
+            steps_step5b.run_step5b_localized_validation(
+                reporter, selected_output=selected_output, averaged_models=averaged_models,
+                sample_positions_val=sample_positions_val, sample_times_val=sample_times_val,
+                theta_obs_val=theta_obs_val, probe_layer_val=probe_layer_val)
 
         # -----------------------------------------------------------------------
+        # MAP-VS-TRUTH FIGURE (synthetic mirror only): drawn BEFORE the long Step 6 plots and never allowed to stop a run
+        # UNIFIED MAPS (unified_maps.py): theta, EC and Waxman-Smits maps of every epoch and layer in ONE style,
+        # against the truth on a mirror, with the initial range / TDR / uncertainty panels on real data.
+        if PLOT_MAP_VS_TRUTH != "off":
+            _gt_mvt = getattr(cfg, "ground_truth_dir", None) if cfg is not None else None
+            try:
+                import unified_maps as _um
+                _p, _m = _um.write_all(OUTPUT_MODEL_DIR, os.path.join(OUTPUT_DIR, "maps"), truth_dir=_gt_mvt or "",
+                                       config={"cond_ranges": COND_RANGES, "depths0": list(DEPTHS0)})
+                print(f"[MAPS] {len(_p)} figures -> {os.path.join(OUTPUT_DIR, 'maps')}")
+                for _s in _m:
+                    print(f"[MAPS] {_s}")
+                if _gt_mvt:
+                    import plot_calibration_vs_truth as _pcvt
+                    _p, _m = _pcvt.auto_figures(OUTPUT_MODEL_DIR, _gt_mvt, OUTPUT_DIR)
+                    for _f in _p:
+                        print(f"[CALIBRATION VS TRUTH] {_f}")
+                    for _s in _m:
+                        print(f"[CALIBRATION VS TRUTH] {_s}")
+            except Exception as _exc:                                # noqa: BLE001
+                print(f"[MAPS][WARN] figures skipped: {type(_exc).__name__}: {_exc}")
+
         # STEP 6 — WATER CONTENT VISUALISATIONS  (XZ always; XY in 2-D mode)
         # -----------------------------------------------------------------------
         if STAGE == "calibrate":
@@ -4956,6 +5281,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             reporter.metric("Ensemble size (Step 1)", f"{ensemble_size} realisations  [axis 0 of ensemble matrix]")
             reporter.metric("Optimal stack depth (K)", f"{selected_output.K}  (out of {len(averaged_models)} candidates)")
             reporter.metric("Final RMSE (Step 5)", f"{selected_output.rmse:.6f} m³/m³")
+            _rmse_ctx_fields = _record_rmse_context(reporter, selected_output.rmse, theta_obs,
+                                                    getattr(getattr(selected_output, "best_fit", None), "horizon_fits", None))
             reporter.finish(exit_ok=True, quality_level=quality_gate_result.level,
                             quality_reasons=quality_gate_result.reasons)
             append_run_log(LOG_FILE, {
@@ -4974,6 +5301,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 "runtime_s":     f"{reporter.elapsed_total:.1f}" if reporter.elapsed_total is not None else "",
                 "quality_level": quality_gate_result.level,
                 "error":         "",
+                **_rmse_ctx_fields,
+                **_validation_log_fields(reporter),
             })
             return
 
@@ -4985,6 +5314,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             probe_labels=PROBE_LABELS, utm_x=utm_x, utm_y=utm_y, output_dir=OUTPUT_DIR,
             output_model_dir=OUTPUT_MODEL_DIR, scenario_name=cfg.name if cfg else "default",
             timelapse=timelapse, xy_render_mode=xy_render_mode, window_m=WINDOW_M,
+            theta_limits=theta_limits,
             theta_true_realization=theta_true_realization, realization_index=REALIZATION_INDEX,
             cond_ranges=COND_RANGES, coils_list=step0.COILS_LIST,
             forward_model=PARAM_GRID.get("forwardModel", ["FSlin"])[0])
@@ -5086,8 +5416,19 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             fits_step4=fits_step4, selected_output=selected_output,
             layer_centers=synthetic_geometry["layer_centers"], output_dir=OUTPUT_DIR,
             output_model_dir=OUTPUT_MODEL_DIR,
-            theta_true=theta_true_realization if data_source == "synthetic" else None,
+            theta_true=theta_true_realization,
             scenario_name=cfg.name if cfg else "default")
+
+        # STEP 6g — LAYER x SURVEY MAPS (theta, truth, error, uncertainty; diagnostic only)
+        steps_step6.run_step6g_layer_grids(
+            reporter, selected_output=selected_output, theta_true=theta_true_realization,
+            depths0=DEPTHS0, x_transect=x_transect, utm_x=utm_x, utm_y=utm_y,
+            em_fnames=EM_FNAMES, probe_x_coords=PROBE_X_COORDS,
+            probe_x_coords_utm=PROBE_X_COORDS_UTM, probe_y_coords_utm=PROBE_Y_COORDS_UTM,
+            probe_depths=PROBE_DEPTHS, output_dir=OUTPUT_DIR, output_model_dir=OUTPUT_MODEL_DIR,
+            scenario_name=cfg.name if cfg else "default", window_m=WINDOW_M,
+            theta_limits=theta_limits,
+            gt_dir=getattr(cfg, "ground_truth_dir", None) if cfg is not None else None)
 
         # -----------------------------------------------------------------------
         # STEP 6e — FORWARD-SIMULATE ECa FROM THE OPTIMAL MODEL
@@ -5126,9 +5467,32 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         reporter.metric("Measured points / survey",num_measured_points)
         reporter.metric("Soil layers (n_layers)",  num_layers)
         reporter.metric("SWC sensor observations", len(theta_obs))
-        reporter.metric("SWC spatial positions",   NUM_POSITIONS)
+        reporter.metric("SWC spatial positions",   _n_stations_used)
         reporter.metric("Optimal stack depth (K)", f"{selected_output.K}  (out of {len(averaged_models)} candidates)")
         reporter.metric("Final RMSE (Step 5)",     f"{selected_output.rmse:.6f} m³/m³")
+        _rmse_ctx_fields = _record_rmse_context(reporter, selected_output.rmse, theta_obs,
+                                                    getattr(getattr(selected_output, "best_fit", None), "horizon_fits", None))
+        try:   # final maps as NetCDF so runs can be re-plotted side by side (plot_run_log.py --maps)
+            import maps_export as _mx
+            _th = np.asarray(selected_output.theta_calc, dtype=float)
+            _x = np.asarray(utm_x if mode == "2d" else x_transect, dtype=float)
+            _y = np.asarray(utm_y, dtype=float) if mode == "2d" and utm_y is not None else None
+            _extra = _mx.collect_extra(OUTPUT_MODEL_DIR, _th.shape)
+            _glob = getattr(selected_output, "theta_calc_global", None)
+            if _glob is not None and np.size(_glob) == _th.size:
+                _extra["theta_global"] = np.asarray(_glob, dtype=float)
+            _p = _mx.export_maps(
+                os.path.join(OUTPUT_MODEL_DIR, _mx.MAPS_NAME), _th, _x, _y,
+                layer_depth=synthetic_geometry.get("layer_centers") if isinstance(synthetic_geometry, dict) else None,
+                extra=_extra,
+                attrs={"scenario": _scenario_name, "run_id": reporter.run_id, "mode": mode,
+                       "rmse_m3m3": float(selected_output.rmse),
+                       "rmse_pct": float(selected_output.rmse) * 100.0,
+                       "rsr": _rmse_ctx_fields.get("rsr"), "rating": _rmse_ctx_fields.get("rmse_rating"),
+                       "K": int(selected_output.K), "units": "theta in m3/m3"})
+            reporter.log(f"[MAPS] {'wrote ' + _p if _p else 'maps.nc not written (see message above)'}")
+        except Exception as _mx_exc:  # noqa: BLE001
+            reporter.log(f"[MAPS] skipped: {_mx_exc}")
         _cv_shape = selected_output.cv_map.shape
         reporter.metric(
             "CV map shape",
@@ -5196,6 +5560,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
             "runtime_s":     f"{reporter.elapsed_total:.1f}" if reporter.elapsed_total is not None else "",
             "quality_level": quality_gate_result.level,
             "error":         "",
+            **_rmse_ctx_fields,
+            **_validation_log_fields(reporter),
         })
 
     except Exception as exc:
@@ -5377,9 +5743,15 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--xy-render-mode", default="scatter", choices=["scatter", "imshow"],
-        help="Rendering for XY plan-view plots (2-D mode only). 'scatter' "
-             "(default) draws one square per measurement point; 'imshow' "
-             "interpolates onto a smooth raster (scipy.griddata).",
+        help="Ignored for the XY water-content maps: they are always drawn as "
+             "binned-pixel imshow rasters (automatic pixel size).",
+    )
+    parser.add_argument(
+        "--theta-limits", default="percentile", choices=["percentile", "zero_p98"],
+        help="Colour limits of the water-content (theta) maps. 'percentile' "
+             "(default): 10th to 90th percentile of the data rounded to whole "
+             "%%VWC, shared by the inverted and the ground-truth figures "
+             "(synthetic runs). 'zero_p98': 0 to the 98th percentile, per figure.",
     )
     parser.add_argument(
         "--em-unit", default=None, choices=["ppm", "ppt"],
@@ -5398,15 +5770,17 @@ if __name__ == "__main__":
         help="One or more beta values [lateral/spatial smoothing, emagpy "
              "inversion] to sweep, e.g. --beta 0.0 0.1 0.5. Overrides the "
              "'beta' entry in the scenario's param_grid when passed; falls "
-             "back to the scenario value (or [0.0]) otherwise.",
+             "back to the scenario value, then to the default sweep "
+             "0.0 0.1 0.5 (em_options.DEFAULT_BETA_SWEEP; --quick: 0.0).",
     )
     parser.add_argument(
         "--log-file", default=None, metavar="PATH",
         help="Path to the shared run-log CSV that gets one row appended "
              "per run (run_id, scenario, mode, status, key metrics, "
              "path to this run's pipeline_report_*.md, ...). Default: "
-             f"'{DEFAULT_RUN_LOG}'. compare_scenarios.py --ids reads this "
-             "file to resolve a run_id to its report automatically.",
+             f"'{DEFAULT_RUN_LOG}' for field data, '{SYNTHETIC_RUN_LOG}' for "
+             "synthetic scenarios and synthetic mirrors. compare_scenarios.py "
+             "--ids reads both to resolve a run_id to its report automatically.",
     )
     parser.add_argument(
         "--gamma", nargs="+", type=float, default=None, metavar="G",
@@ -5452,6 +5826,58 @@ if __name__ == "__main__":
              "no sweep) otherwise.",
     )
     parser.add_argument(
+        "--plot-map-vs-truth", choices=["auto", "off"], default=None,
+        help="'auto' (default): at the end of a synthetic-MIRROR run (scenario with ground_truth_dir) draw the "
+             "map-vs-truth figure of plot_map_vs_truth.py, one per layer, into the run folder; 'off': don't. "
+             "Needs the mirror's *_ec_true.npy (regenerate older mirrors). Never stops a run.")
+    parser.add_argument(
+        "--ws-localized-min-gain", type=float, default=None, metavar="PCT",
+        help="With a bandwidth sweep: keep the localized calibration only if the best candidate's leave-one-probe-out "
+             "RMSE is at least PCT %% lower than the largest candidate's, else use the global fit for the maps "
+             "(step2_petro.bandwidth_sweep_decision; 3 is a sensible value). Default: always use the CV pick.")
+    parser.add_argument(
+        "--layer0-prior", choices=["off", "tdr"], default=None,
+        help="'tdr': before Step 2 constrain the EC of the top layer with the TDR (layer0_prior.py): K = sigma_w + "
+             "sigma_s from layer 1, EC0 = f(EC1) learned at the stations, layer 1 re-balanced. Two layers, CS, fixed "
+             "depth and TDR in both layers only (else skipped with a warning). Overrides the scenario's "
+             "'layer0_prior' (default off).")
+    parser.add_argument(
+        "--mcmc-rep", type=int, default=None, metavar="N",
+        help="Repetitions of the spotpy sampler (EMagPy 'rep') per measurement point for MCMC / DREAM / SCEUA / "
+             "ROPE (>= 100). Default: MCMC 500, DREAM 500, SCEUA 1000, ROPE keeps EMagPy's 100. MCMC at 500 "
+             "already covers ~94 %% of the true values with +/- 2 posterior std; 5000 costs 9x more. "
+             "Overrides the scenario's 'mcmc_rep'.")
+    parser.add_argument(
+        "--k-selection", choices=list(lmap.K_SELECTION_CHOICES), default=None,
+        help="How Step 5 selects the stack depth K. 'global' (default): minimum probe RMSE "
+             "of the pooled per-horizon Waxman-Smits fit of each stack. 'localized-loo': "
+             "minimum leave-one-probe-out RMSE of the kernel-localized fit (each probe "
+             "location held out, refit on the others, predicted with its own local "
+             "parameters; probes with no neighbour within 2c are skipped). Costs N stacks x "
+             "n_probes small refits; needs a bandwidth (else falls back to global, logged). "
+             "The global curve is kept in the log, figure_3 and output_model/. The ensemble "
+             "ranking (Steps 2-3) stays global.",
+    )
+    parser.add_argument(
+        "--ws-spatial", type=wss.normalize_spatial, choices=list(wss.SPATIAL_CHOICES), default=None,
+        help="Calibration unit behind the water-content maps; supersedes --ws-map-calibration. "
+             "'global' = one parameter set per horizon; 'localized' = Gaspari-Cohn localized "
+             "(needs a bandwidth). Per-station variants (voronoi / idw) are a comparison "
+             "diagnostic only, not selectable here (see ws_spatial.py).",
+    )
+    parser.add_argument(
+        "--ws-map-calibration", choices=list(lmap.MAP_CALIBRATION_CHOICES), default=None,
+        help="Waxman-Smits calibration behind the water-content MAPS (EC -> theta). "
+             "'localized' (default): after Step 5 picks K, every EM point is converted with "
+             "the parameters of the Gaspari-Cohn kernel-localized fit at that point "
+             "(bandwidth: --ws-localized-bandwidth / sweep / calibration run / scenario); "
+             "points with no probe within 2c use the global per-horizon fit. Needs a "
+             "bandwidth, otherwise the maps are global and the log says so. 'global': one "
+             "parameter set per horizon (the pooled fit of Steps 2-5), the previous "
+             "behaviour -- appropriate when the field is homogeneous. K and the RMSE "
+             "reported by Step 5 are the global ones in both modes.",
+    )
+    parser.add_argument(
         "--quick", action="store_true",
         help="Smoke-test preset: keep ONE alpha (the middle of the scenario's "
              "alpha list) and ONE forward model (the first) instead of the full "
@@ -5461,6 +5887,19 @@ if __name__ == "__main__":
              "output as a smoke test, not a result. Uses its own '_quick' "
              "output folder and cache file (the full-run cache is never "
              "overwritten).",
+    )
+    parser.add_argument(
+        "--em-njobs", type=em_options.parse_em_njobs, default="auto", metavar="{auto,N}",
+        help="Step 1: cores used INSIDE each EM inversion task (EMagPy njobs, splits the points). 'auto' "
+             "(default): cpu_count // n_tasks when there are fewer tasks than cores (typically --stage map: "
+             "K members x epochs), else 1. Always 1 for random samplers (ROPE/MCMC: seeds would change) and "
+             "with lateral smoothing (beta != 0). For a deterministic method (e.g. L-BFGS-B) the results do "
+             "not depend on it. Pass 1 to disable.",
+    )
+    parser.add_argument(
+        "--no-eta-benchmark", action="store_true",
+        help="Step 1: skip the short benchmark (about 3 points per solver / forward model) that gives the upfront "
+             "time estimate. The live progress line with ETA is always shown.",
     )
     parser.add_argument(
         "--stage", choices=list(stage_split.STAGES), default="full",
@@ -5643,6 +6082,7 @@ if __name__ == "__main__":
              gamma=args.gamma,
              probe_xyz_file=args.probe_xyz,
              xy_render_mode=args.xy_render_mode,
+             theta_limits=args.theta_limits,
              full_range_gradient=(True if args.full_range_gradient else None),
              xy_z_blend=args.xy_z_blend,
              invert_z_gradient=(True if args.invert_z_gradient else None),
@@ -5654,9 +6094,17 @@ if __name__ == "__main__":
              train_val_split_method=args.train_val_split,
              ws_localized_bandwidth=args.ws_localized_bandwidth,
              ws_localized_bandwidth_sweep=args.ws_localized_bandwidth_sweep,
+             ws_map_calibration=args.ws_map_calibration,
+             ws_spatial=args.ws_spatial,
+             k_selection=args.k_selection,
+             mcmc_rep=args.mcmc_rep,
+             layer0_prior=args.layer0_prior,
+             ws_localized_min_gain=args.ws_localized_min_gain,
+             plot_map_vs_truth=args.plot_map_vs_truth,
              em_footprint_diagnostic=args.em_footprint_diagnostic,
              quick=args.quick, quick_epochs=args.quick_epochs,
-             stage=args.stage, calibration=args.calibration)
+             stage=args.stage, calibration=args.calibration, em_njobs=args.em_njobs,
+             eta_benchmark=not args.no_eta_benchmark)
     except Exception:
         # reporter.failure() was already called inside main() and the report
         # was written there.  We just set the shell exit code to non-zero.

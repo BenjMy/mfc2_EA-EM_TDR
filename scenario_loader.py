@@ -70,8 +70,9 @@ class ScenarioConfig:
         neighbouring-profile) smoothing weight -- the spatial counterpart
         to ``alpha`` (per-profile vertical smoothing) and ``gamma``
         (temporal, time-lapse-only smoothing, see the ``gamma`` field
-        below). Defaults to ``[0.0]`` (no lateral smoothing) when omitted,
-        matching EMagPy's own ``invert(beta=0.0, ...)`` default.
+        below). When omitted the pipeline sweeps ``em_options.DEFAULT_BETA_SWEEP``
+        (``[0.0, 0.1, 0.5]``; ``--quick`` keeps ``[0.0]``); give ``"beta": [0.0]`` to
+        switch the lateral smoothing off for a scenario, ``--beta`` overrides both.
     cond_ranges : list[list[float]]
         Per-layer conductivity starting bounds [mS/m], length = n_layers.
         Each inner list is [min, max] or [single_value].
@@ -153,6 +154,10 @@ class ScenarioConfig:
     so the uniform soil can still evolve over time. Useful for isolating
     temporal-only inversion behaviour without confounding spatial signal.
     Ignored when data_source == 'real'."""
+
+    homogeneous_theta: float | None    = None
+    """Synthetic generation only; used only when homogeneous is True. Uniform theta at the first epoch
+    [m3/m3] (the temporal trend is added). None = the legacy 0.05."""
 
     full_range_gradient: bool          = False
     """Synthetic generation only (ignored when homogeneous is True). When
@@ -283,6 +288,52 @@ class ScenarioConfig:
     coord_file: str | None             = None
     """Sensor coordinates CSV file (real mode only)."""
 
+    ground_truth_dir: str | None       = None
+    """``ground_truth/`` folder of a SYNTHETIC MIRROR dataset (real mode only, optional;
+    written by ``generate_synthetic_real_mirror.py``). When set, Step 0 also draws the
+    truth maps (theta, a / m / sigma_w / sigma_s; xy and xz) into ``<run folder>/truth/``.
+    Never read by the inversion or the calibration."""
+
+    drop_unmatched_stations: bool = True
+    """Real mode: leave TDR stations with no EM point within window_m out of the calibration
+    (false = use the nearest EM point, however far)."""
+
+    filter_percentile_qmin: float | None = 5.0
+    """EM preprocessing (real mode): readings below this percentile are dropped; null = no lower cut."""
+
+    filter_percentile_qmax: float | None = 95.0
+    """EM preprocessing (real mode): readings above this percentile are dropped; null = no upper cut."""
+
+    mcmc_rep: int | None = None
+    """Repetitions of a spotpy sampler (MCMC / DREAM / SCEUA / ROPE) per measurement point (EMagPy ``rep``). None =
+    em_options.DEFAULT_SAMPLER_REP (MCMC 500, DREAM 500, SCEUA 1000; ROPE keeps EMagPy's 100). The CLI
+    ``--mcmc-rep`` wins."""
+
+    plot_map_vs_truth: str = "auto"
+    """``auto`` (default): at the end of a synthetic-MIRROR run (a scenario with ``ground_truth_dir``) draw
+    plot_map_vs_truth.py's figure (one per layer, epoch 1) into the run folder; ``off``: don't. The CLI
+    ``--plot-map-vs-truth`` wins. Never stops a run."""
+
+    ws_localized_min_gain: float | None = None
+    """Percent. With a bandwidth sweep, keep the localized calibration only if the best candidate's leave-one-probe-out
+    RMSE is at least this much lower than the largest candidate's (step2_petro.bandwidth_sweep_decision); else the
+    maps use the global per-horizon fit. None (default) = always use the CV pick, as before. The CLI
+    ``--ws-localized-min-gain`` wins. 3 is a sensible starting value."""
+
+    layer0_prior: str = "off"
+    """``tdr``: before Step 2, constrain the EC of the top layer with the TDR (layer0_prior.py: K from layer 1
+    through Waxman-Smits, EC0 = f(EC1) learned at the stations, layer 1 re-balanced). Two layers, CS forward model,
+    fixed depth and TDR in both layers only; otherwise it is skipped with a warning. The CLI
+    ``--layer0-prior`` wins."""
+
+    k_selection: str | None = None
+    """Step 5 selection of the stack depth K_stack: ``global`` / ``localized-loo`` (None = global). The CLI
+    ``--k-selection`` wins. ``localized-loo`` needs a localized bandwidth (or sweep)."""
+
+    rolling_mean_window: int | None = 5
+    """EM preprocessing (real mode): centred running mean of the coil readings (not x / y) over this
+    many consecutive points; null or 1 = off."""
+
     time_tolerance_days: float         = 1.0
     """Half-window [days] for matching TDR readings to the nearest EM survey
     date (real mode only)."""
@@ -338,6 +389,19 @@ class ScenarioConfig:
     pin_ec_file: str | None = None
     """Path of the .npy read when ``pin_source == 'file'`` (mS/m)."""
 
+    tdr_keep_depths: list | None = None
+    """Real-data branch only (incl. synthetic mirrors): keep only the TDR observations at these nominal
+    depths [m] (e.g. [0.15] = shallow sensors only); None (default) = every depth. Used by the paper's
+    E3 mirror test (surface-only arm). Horizons left without TDR need ``allow_uncovered_horizons``."""
+
+    start_eca_factors: list | None = None
+    """Optional Step-1 starting models as multiples of each survey's median ECa,
+    e.g. [0.5, 2.0] = two homogeneous start models per survey at 0.5x and 2x its
+    median ECa (clipped to ``cond_ranges``). Replaces the Cartesian product of the
+    ``cond_ranges`` ends, which starts members at the bounds (0.01 / 300 mS/m): a
+    layer the data barely see then keeps its start value. ``cond_ranges`` stay the
+    solver bounds. None (default) = the Cartesian product, as before."""
+
     ws_bounds: dict | None = None
     """Optional override of the Waxman-Smits calibration bounds used by the
     Step 2 / Step 4 optimizer (default em_methodology.WS_BOUNDS:
@@ -367,8 +431,11 @@ class ScenarioConfig:
     alternatives.md §2), same units as the transect x-coordinates (metres
     for UTM/real-data grids). When set, run_pipeline.py additionally runs
     step2.run_petro_localized as a DIAGNOSTIC sibling to the normal Step 2
-    calibration -- it does not replace fits_step2 and does not change
-    Steps 3-5, which still consume the scalar-per-horizon fit. Produces
+    calibration -- it does not replace fits_step2 and does not change the
+    ranking / K / RMSE of Steps 3-5, which still consume the scalar-per-
+    horizon fit. By default (run_pipeline --ws-map-calibration localized) it
+    also drives the EC -> theta conversion of the maps, with the global fit
+    outside 2*c of any probe (localized_mapping.py). Produces
     petro_calibration_localized.png (sigma_s(x) per horizon) in output_dir.
     Kernel support is exactly zero beyond 2*c, so c should be at least
     roughly half the spacing between adjacent TDR probes, or every target
@@ -861,6 +928,21 @@ def _validate(name: str, raw: dict) -> None:
             f"got {data_source!r}."
         )
 
+    mr = raw.get("mcmc_rep")
+    if mr is not None and (not isinstance(mr, int) or isinstance(mr, bool) or mr < 100):
+        raise ValueError(f"Scenario '{name}': mcmc_rep must be an integer >= 100 (fewer repetitions return no "
+                         f"samples for DREAM), got {mr!r}.")
+    if raw.get("plot_map_vs_truth", "auto") not in ("auto", "off"):
+        raise ValueError(f"Scenario '{name}': plot_map_vs_truth must be 'auto' or 'off', got {raw.get('plot_map_vs_truth')!r}.")
+    mg = raw.get("ws_localized_min_gain")
+    if mg is not None and (isinstance(mg, bool) or not isinstance(mg, (int, float)) or mg < 0):
+        raise ValueError(f"Scenario '{name}': ws_localized_min_gain must be a number >= 0 (percent), got {mg!r}.")
+    if raw.get("layer0_prior", "off") not in ("off", "tdr"):
+        raise ValueError(f"Scenario '{name}': layer0_prior must be 'off' or 'tdr', got {raw.get('layer0_prior')!r}.")
+    if raw.get("k_selection") not in (None, "global", "localized-loo"):
+        raise ValueError(f"Scenario '{name}': k_selection must be 'global' or 'localized-loo', "
+                         f"got {raw.get('k_selection')!r}.")
+
     # ---- Train/validation split (Loiseau et al., 2026 Secs. 2.3/2.6) --
     tvs_method = raw.get("train_val_split", "off")
     _valid_tvs_methods = ("alternate_sorted", "by_probe", "by_time_block", "random", "off")
@@ -869,6 +951,10 @@ def _validate(name: str, raw: dict) -> None:
             f"Scenario '{name}': train_val_split must be one of "
             f"{_valid_tvs_methods}, got {tvs_method!r}."
         )
+    if raw.get("ground_truth_dir") is not None and (
+            not raw["ground_truth_dir"] or not isinstance(raw["ground_truth_dir"], str)):
+        raise ValueError(f"Scenario '{name}': 'ground_truth_dir' must be a non-empty string "
+                         "(the ground_truth/ folder of the synthetic mirror) or be left out.")
     if data_source == "real":
         # The three paths may be omitted: run_pipeline.py then takes them from
         # the selected dataset in EA_EM_config.py (--dataset / EA_EM_DATASET).
@@ -883,6 +969,13 @@ def _validate(name: str, raw: dict) -> None:
                     f"Set it to the path of your {field_name.replace('_', ' ')}, "
                     f"or remove the key to use the dataset defined in EA_EM_config.py."
                 )
+        for key in ("filter_percentile_qmin", "filter_percentile_qmax"):
+            q = raw.get(key)
+            if q is not None and (not isinstance(q, (int, float)) or not 0 <= q <= 100):
+                raise ValueError(f"Scenario '{name}': {key} must be null or within 0-100, got {q!r}.")
+        win = raw.get("rolling_mean_window")
+        if win is not None and (not isinstance(win, int) or win < 1):
+            raise ValueError(f"Scenario '{name}': rolling_mean_window must be null or an integer >= 1, got {win!r}.")
         ttd = raw.get("time_tolerance_days", 1.0)
         if not isinstance(ttd, (int, float)) or ttd <= 0:
             raise ValueError(
@@ -1183,6 +1276,15 @@ def _validate(name: str, raw: dict) -> None:
             f"Scenario '{name}': homogeneous must be a bool, got {homogeneous!r}."
         )
 
+    homogeneous_theta = raw.get("homogeneous_theta", None)
+    if homogeneous_theta is not None and (isinstance(homogeneous_theta, bool)
+                                          or not isinstance(homogeneous_theta, (int, float))
+                                          or not 0.01 <= float(homogeneous_theta) <= 0.45):
+        raise ValueError(
+            f"Scenario '{name}': homogeneous_theta must be a number in [0.01, 0.45] m3/m3 or null, "
+            f"got {homogeneous_theta!r}."
+        )
+
     full_range_gradient = raw.get("full_range_gradient", False)
     if not isinstance(full_range_gradient, bool):
         raise ValueError(
@@ -1330,6 +1432,18 @@ def _validate(name: str, raw: dict) -> None:
             f"Scenario '{name}': ws_xy_correlation_m must be > 0 or null, "
             f"got {ws_xy_correlation_m!r}."
         )
+
+    tkd = raw.get("tdr_keep_depths", None)
+    if tkd is not None and (not isinstance(tkd, list) or not tkd
+                            or not all(isinstance(v, (int, float)) and v > 0 for v in tkd)):
+        raise ValueError(f"Scenario '{name}': tdr_keep_depths must be a non-empty list of "
+                         f"positive depths [m], got {tkd!r}.")
+
+    sef = raw.get("start_eca_factors", None)
+    if sef is not None and (not isinstance(sef, list) or not sef
+                            or not all(isinstance(v, (int, float)) and v > 0 for v in sef)):
+        raise ValueError(f"Scenario '{name}': start_eca_factors must be a non-empty list of "
+                         f"positive numbers, got {sef!r}.")
 
     # ---- Ensemble spread: alpha log-sweep -----------------------------
     alpha_range = raw.get("alpha_range_log", None)
@@ -1535,6 +1649,7 @@ def load_scenario(
         tdr_noise_std     = float(raw.get("tdr_noise_std", 0.01)),
         eca_noise_level   = float(raw.get("eca_noise_level", 0.0)),
         homogeneous       = bool(raw.get("homogeneous", False)),
+        homogeneous_theta = None if raw.get("homogeneous_theta") is None else float(raw["homogeneous_theta"]),
         full_range_gradient = bool(raw.get("full_range_gradient", False)),
         xy_z_blend        = float(raw.get("xy_z_blend", 0.5)),
         invert_z_gradient = bool(raw.get("invert_z_gradient", False)),
@@ -1571,6 +1686,10 @@ def load_scenario(
         ),
         # Ensemble spread
         alpha_range_log   = alpha_range_log,
+        tdr_keep_depths   = ([float(v) for v in raw["tdr_keep_depths"]]
+                             if raw.get("tdr_keep_depths") is not None else None),
+        start_eca_factors = ([float(v) for v in raw["start_eca_factors"]]
+                             if raw.get("start_eca_factors") is not None else None),
         # 2-D grid
         grid_num_x        = int(raw.get("grid_num_x", 10)),
         grid_num_y        = int(raw.get("grid_num_y", 5)),
@@ -1579,6 +1698,16 @@ def load_scenario(
         em_data_dir       = raw.get("em_data_dir", None),
         tdr_data_dir      = raw.get("tdr_data_dir", None),
         coord_file        = raw.get("coord_file", None),
+        ground_truth_dir  = raw.get("ground_truth_dir", None),
+        drop_unmatched_stations = bool(raw.get("drop_unmatched_stations", True)),
+        filter_percentile_qmin = raw.get("filter_percentile_qmin", 5.0),
+        filter_percentile_qmax = raw.get("filter_percentile_qmax", 95.0),
+        rolling_mean_window    = raw.get("rolling_mean_window", 5),
+        mcmc_rep               = raw.get("mcmc_rep", None),
+        plot_map_vs_truth      = str(raw.get("plot_map_vs_truth", "auto")),
+        ws_localized_min_gain  = raw.get("ws_localized_min_gain", None),
+        layer0_prior           = str(raw.get("layer0_prior", "off")),
+        k_selection            = raw.get("k_selection", None),
         time_tolerance_days = float(raw.get("time_tolerance_days", 1.0)),
         em_unit           = str(raw.get("em_unit", "ppt")),
         drop_coils        = drop_coils,

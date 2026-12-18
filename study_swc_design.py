@@ -9,21 +9,55 @@ Synthetic 1-D transect (10 survey points, 2 m spacing).  Factors:
   n      number of SWC probe positions            1, 2, 3, 5, 10
   dist   distribution of the probe positions      spread | clustered | random
   smc    truth soil moisture (theta)              homo   | hetero
-  ws     truth Waxman-Smits parameters            homo   | hetero
-  k      number of FREE WS parameters             1..4  (freed: sigma_s, m, sigma_w, a)
+  ws     truth Waxman-Smits parameters            homo   | hetero (| heterox | heteroz | soil*, opt-in)
+  k      number of FREE WS parameters             0..4  (freed: sigma_s, m, sigma_w, a;
+                                                       0 = all pinned = floor set by the inverted EC)
   reg    EMagPy inversion regularisation          noreg | beta | gamma | both
+  pin    what is KNOWN (pinned at the truth)      k (legacy: K decides) | none | sw | sws | am | all
+  em     EM inversion method of Step 1            base (the scenario's own, ROPE) | lbfgsb | lbfgsbfix
 
 Meaning of the factors
 ----------------------
-* smc  homo   : ``homogeneous = true``  (theta spatially uniform; temporal trend kept)
+* smc  homo   : ``homogeneous = true``  (theta spatially uniform; temporal trend kept; theta = 0.05 at t0: very dry)
+        homowet: ``homogeneous = true``, ``homogeneous_theta = 0.20`` (uniform at the mean of the hetero truth;
+                opt-in: ``--smc homo homowet hetero``). Separates "homogeneous" from "dry".
         hetero: the scenario's default spatial gradient (``--smc-full-range`` makes it
                 a full-range gradient)
 * ws   homo   : ``ws_xy_variation = false``  (true a, m, sigma_w, sigma_s = 0.5, 3, 500, 100
                 everywhere)
         hetero: m and sigma_s vary along x (ranges of the base scenario) AND a, sigma_w
-                change below horizon 1 (``sweeps.HETERO_LAYER_PARAMS``)
+                change below horizon 1 (``sweeps.HETERO_LAYER_PARAMS``): mixed lateral + depth
+        heterox: LATERAL only: m in [2, 4] and sigma_s in [50, 200] vary along x, every layer alike
+        heteroz: DEPTH only: the same m and sigma_s ranges, ramped over the 4 horizons
+                (m 2 -> 4, sigma_s 50 -> 200), uniform along x
+        (heterox / heteroz are opt-in: ``--ws heterox heteroz``; presets still use homo / hetero)
+        soilhomo / soilheterox / soilheteroz: the same three cases with a SOIL-LIKE baseline
+                (a, m, sigma_w, sigma_s) = (0.8, 2, 100, 100) instead of (0.5, 3, 500, 100): m ~ the
+                saturation exponent of soils (~2), pore water 100 mS/m instead of a saline 500 (see
+                ws_param_check.py).  The m / sigma_s ranges of the lateral / depth cases scale with the
+                baseline (m 1.33-2.67, sigma_s 50-200), the calibration prior ``lab_p0`` is the baseline.
+                Their names carry the case (``..._wssoilhomo_...``), so legacy runs stay untouched.
+* em   (EM inversion method, ``--em-method``)  base: the base scenario's own method (ROPE); lbfgsb: L-BFGS-B;
+        lbfgsbfix: L-BFGS-B with fixed depths (interfaces at depths0 = the truth layers) -- much faster than
+        lbfgsb here, because the study scenario has free depths and L-BFGS-B is 2-7 x SLOWER than ROPE then
+        (em_options.py: speed table).
+        ROPE (EMagPy default 100 samples) does not fit the data (diagnose_ec_inversion.py: ~600 % ECa misfit,
+        K = 0 floor 0.15 m3/m3), L-BFGS-B does (~5 %, floor ~0.02).  Several values make the method a factor:
+        ``--em-method base lbfgsb`` runs every design twice and the figures are written per method
+        (``em_<method>/`` sub-folders).  ``_em<method>`` is appended to the scenario name only when em != base.
 * reg  beta  : lateral/spatial smoothing of the EMagPy inversion (``param_grid.beta``)
         gamma: temporal smoothing (``gamma``; the synthetic data have 3 epochs)
+* pin  (what is known)  none: nothing pinned (= K 4)   sw: sigma_w known   sws: sigma_w, sigma_s known
+        am: a, m known   all: everything known (= K 0).  Known = pinned at the truth (per layer: the layer
+        baseline of the ws case); the free parameters start at truth x (1 + --p0-bias), 'a' at 1.0 with
+        bounds [0.2, 5].  ``none`` / ``all`` ARE the legacy K = 4 / K = 0 designs (same names, same runs);
+        the others get ``_pin<name>`` appended to the scenario name (K = number of free parameters).
+* err  (error on the known values, ``--err``, in percent)  every pinned value = truth x (1 + err/100), e.g.
+        a 10 % too high sigma_w from sampling.  0 (default) = pinned at the truth.  Only the pins sw / sws / am
+        carry it (none pins nothing; all = K 0 stays exact).  The free parameters still start at truth x
+        (1 + --p0-bias).  A pinned value is not clipped by the WS bounds (its bound is (value, value)), so
+        e.g. a known a = 0.40 below the default lower bound 0.5 is used as is; the pipeline only warns.
+        ``_errp10`` / ``_errm20`` is appended to the scenario name only when err != 0.
 * dist spread   : positions evenly spread over the transect (x = 0 ... 18 m)
         clustered: the n first survey points (x = 0, 2, 4, ...), all at one end
         random   : x = 0 plus n-1 random survey points (seeded)
@@ -42,6 +76,9 @@ Design presets (``--preset``; levels can be restricted with --n-swc, --dist, ...
          spread, n = 5, K = 4)                                              (~16 runs)
   main   truth(4) x K(4) x n(5)  +  distribution at n = 5  +  reg at n = 5  (~160 runs)
   full   full factorial                                                      (~900 runs)
+  known  what is known x truths at the reference n / dist / reg / smc        (15 runs;
+         truths homo, heterox, heteroz unless --ws is given (--ws hetero = legacy mix);
+         51 with --err -20 -10 10 20)
 
 A synthetic run always repeats Step 1 (the ensemble cache is real-data only), so every
 run costs a full pipeline run (~3-5 min; ``--fast`` = ``--quick`` ~ 3 min on one core).
@@ -53,7 +90,15 @@ Usage
     python study_swc_design.py --preset oat                    # default, ~1-2 h
     python study_swc_design.py --preset main --keep-going --resume
     python study_swc_design.py --analyze-only                  # re-collect + re-plot only
+    python study_swc_design.py --preset known --ws homo        # what is known: none | sw | sws | am | all  (5 runs)
+    python study_swc_design.py --pin sw sws am --ws homo       # same, restricted
+    python study_swc_design.py --preset known --err -20 -10 10 20 --resume --keep-going
+                                                               # + error on the known values: 34 runs (17 with --ws homo)
+    python study_swc_design.py --smc homo hetero --ws homo hetero --reg noreg --free-k 0 --n-swc 5 --dist spread
+                                                               # K = 0 floor: 4 runs, nothing is fitted
     python study_swc_design.py --smc homo hetero --ws hetero --free-k 2 4 --n-swc 1 3 5 10
+    python study_swc_design.py --smc homo hetero --ws homo soilhomo --reg noreg --free-k 0 --n-swc 5 --dist spread \
+        --em-method lbfgsb                                     # K = 0 floor with L-BFGS-B, both truth baselines
     python study_swc_design.py --preset oat -- --em-footprint-diagnostic   # after '--' -> run_one_scenario.sh
 
 Run log: the study has its own, ``mfc2_outputs/run_log_swc_study.csv`` (``--log-file`` to change),
@@ -64,9 +109,13 @@ Outputs (``--out-dir``, default comparison_output/swc_design_study/)
     study_scenarios.json   generated scenarios (each ``extends`` one parent)
     probes/*.csv           explicit probe layouts passed with --probe-xyz
     study_summary.csv      one row per run (design factors + metrics vs truth)
+    study_ws_recovery.csv  one row per (run, horizon): WS start / truth / fitted / pinned / bounds, C = a/(sw+ss)
     study_report.md        tables
     residuals/*.npz        theta_calc - theta_true per run (for the distribution plots)
-    fig_*.png              comparison plots
+    fig_ws_recovery.png    WS start / fitted / truth per parameter, scenario and horizon (pinned = hollow)
+    fig_known_error.png    RMSE and fitted-vs-truth error of the free parameters against err (runs with --err)
+    fig_*.png              comparison plots (fig_heatmap_n_vs_k_<dist>_<reg>.png: n x K heat map of the
+                           other distributions / regularisations, same colour scale)
 Run folders: mfc2_outputs/swc_design_study/<scenario>/<NNNN>_<scenario>/
 """
 from __future__ import annotations
@@ -85,6 +134,7 @@ from dataclasses import dataclass, asdict
 
 import numpy as np
 
+import em_options
 import geometry_utils
 import scenario_loader as sl
 import sweeps
@@ -108,23 +158,98 @@ LEVELS = {
     "n": (1, 2, 3, 5, 10),
     "dist": ("spread", "clustered", "random"),
     "smc": ("homo", "hetero"),
-    "ws": ("homo", "hetero"),
-    "k": (1, 2, 3, 4),
+    "ws": ("homo", "heterox", "heteroz"),   # unmixed cases; the legacy "hetero" is opt-in (--ws hetero)
+    "k": (0, 1, 2, 3, 4),         # K = 0 (nothing calibrated: the floor) is part of the default levels
     "reg": ("noreg", "beta", "gamma", "both"),
+    "pin": ("k",),                # legacy: K picks the free parameters (sigma_s, m, sigma_w, a in that order)
+    "err": (0,),                  # error of the pinned values [%]; non-zero levels are opt-in (--err)
+    "em": (em_options.DEFAULT_EM,),   # EM inversion method; other levels are opt-in (--em-method)
 }
-REFERENCE = {"n": 5, "dist": "spread", "smc": "hetero", "ws": "hetero", "k": 4, "reg": "noreg"}
-FACTORS = ("smc", "ws", "reg", "dist", "n", "k")
+PARAMS = ("a", "m", "sigma_w", "sigma_s")
+K_CHOICES = LEVELS["k"]         # accepted by --free-k
+# "What is known": the pinned (known) WS parameters, the others are free.  'k' = legacy behaviour.
+PIN_KNOWN = {"none": (), "sw": ("sigma_w",), "sws": ("sigma_w", "sigma_s"), "am": ("a", "m"),
+             "all": ("a", "m", "sigma_w", "sigma_s")}
+PIN_CHOICES = ("k", *PIN_KNOWN)      # accepted by --pin
+# Truths of the `known` preset when --ws is not given (same as the other presets): lateral-only and depth-only
+# heterogeneity are separate cases (the legacy `hetero` mixes both: m, sigma_s along x AND a, sigma_w with
+# depth; it stays for old runs).
+KNOWN_WS = ("homo", "heterox", "heteroz")
+
+REFERENCE = {"n": 5, "dist": "spread", "smc": "hetero", "ws": "heterox", "k": 4, "reg": "noreg", "pin": "k", "err": 0,
+             "em": em_options.DEFAULT_EM}
+FACTORS = ("smc", "ws", "reg", "dist", "n", "k", "pin", "err", "em")
+ERR_PINS = tuple(p for p, known in PIN_KNOWN.items() if 0 < len(known) < len(PARAMS))   # pins that can carry err
 
 BETA_VALUE = 0.5         # lateral smoothing used when reg in (beta, both)
 GAMMA_VALUE = 5.0        # temporal smoothing used when reg in (gamma, both)
 P0_BIAS = 0.2            # relative offset of the calibration start of free m, sigma_w, sigma_s
 RANDOM_SEED = 7
 
-SMC_FIELDS = {"homo": {"homogeneous": True}, "hetero": {"homogeneous": False}}
+# homowet: homogeneous at the MEAN of the hetero truth at t0 (0.05 + 0.18 * 0.5 + 0.12 * 0.5 = 0.20; the trend adds
+# 0.03 per epoch to both). "homo" is very dry (0.05 -> 0.11): EC ~ 0.15-1.6 mS/m, where the EC -> theta inversion
+# is poorly conditioned, so homo vs hetero also changes the moisture level. homowet separates the two effects.
+HOMOWET_THETA = 0.20
+SMC_FIELDS = {"homo": {"homogeneous": True}, "hetero": {"homogeneous": False},
+              "homowet": {"homogeneous": True, "homogeneous_theta": HOMOWET_THETA}}
+SMC_CHOICES = tuple(SMC_FIELDS)     # accepted by --smc (homowet is opt-in; the presets keep homo / hetero)
+# Truth ranges shared by the two single-direction cases below (= the generator's defaults).
+_M_RANGE, _SIGMA_S_RANGE = (2.0, 4.0), (50.0, 200.0)
+N_LAYERS = 4             # horizons of the base scenario (1d_full_depth_ref)
+GENERATOR_WS_DEFAULTS = (0.5, 3.0, 500.0, 100.0)    # data_synthetic._WS_DEFAULTS (a, m, sigma_w, sigma_s), every layer
+
+
+def _layer_ramp(lo: float, hi: float, n: int = N_LAYERS) -> list[float]:
+    return [round(float(v), 4) for v in np.linspace(lo, hi, n)]
+
+
 WS_FIELDS = {
-    "homo": {"ws_xy_variation": False},
+    "homo": {"ws_xy_variation": False, "ws_layer_params": None},
+    # Legacy mixed case (kept so old run folders / log rows stay valid): m, sigma_s vary
+    # along x, a and sigma_w change with depth.
     "hetero": {"ws_xy_variation": True, "ws_layer_params": sweeps.HETERO_LAYER_PARAMS},
+    # Lateral only: m and sigma_s vary along x, every layer has the same truth.
+    "heterox": {"ws_xy_variation": True, "ws_xy_params": ["m", "sigma_s"],
+                "ws_xy_ranges": {"m": list(_M_RANGE), "sigma_s": list(_SIGMA_S_RANGE)},
+                "ws_layer_params": None},
+    # Depth only: the SAME parameters (m, sigma_s) over the SAME ranges, but ramped with
+    # depth (one value per horizon), uniform along x.
+    "heteroz": {"ws_xy_variation": False,
+                "ws_layer_params": {str(i): {"m": m, "sigma_s": ss} for i, (m, ss) in enumerate(
+                    zip(_layer_ramp(*_M_RANGE), _layer_ramp(*_SIGMA_S_RANGE)))}},
 }
+
+# Soil-like baseline (a, m, sigma_w, sigma_s): m ~ the saturation exponent of soils (~2), pore water 100 mS/m.
+# 'a' = 0.8 keeps the start of a free 'a' (1.0, see ws_freedom) 25 % off the truth.
+SOIL_WS_BASELINE = (0.8, 2.0, 100.0, 100.0)
+WS_BASELINE = {ws: GENERATOR_WS_DEFAULTS for ws in ("homo", "hetero", "heterox", "heteroz")}
+
+
+def _soil_case(kind: str, base: tuple = SOIL_WS_BASELINE) -> dict:
+    """Scenario fields of a soil-baseline case; m / sigma_s ranges scale with the baseline like the legacy ones."""
+    a, m, sw, ss = base
+    m_rng, ss_rng = (m * 2 / 3, m * 4 / 3), (ss * 0.5, ss * 2.0)
+    common = {"a": a, "sigma_w": sw}
+    if kind == "homo":
+        return {"ws_xy_variation": False,
+                "ws_layer_params": {str(i): {**common, "m": m, "sigma_s": ss} for i in range(N_LAYERS)}}
+    if kind == "heterox":
+        return {"ws_xy_variation": True, "ws_xy_params": ["m", "sigma_s"],
+                "ws_xy_ranges": {"m": [round(v, 4) for v in m_rng], "sigma_s": list(ss_rng)},
+                "ws_layer_params": {str(i): dict(common) for i in range(N_LAYERS)}}
+    if kind == "heteroz":
+        return {"ws_xy_variation": False,
+                "ws_layer_params": {str(i): {**common, "m": mv, "sigma_s": sv} for i, (mv, sv) in enumerate(
+                    zip(_layer_ramp(*m_rng), _layer_ramp(*ss_rng)))}}
+    raise ValueError(kind)
+
+
+for _kind in ("homo", "heterox", "heteroz"):
+    WS_FIELDS[f"soil{_kind}"] = _soil_case(_kind)
+    WS_BASELINE[f"soil{_kind}"] = SOIL_WS_BASELINE
+WS_CHOICES = tuple(WS_FIELDS)   # accepted by --ws ("hetero" stays the preset default)
+WS_LABELS = {"homo": "homo", "hetero": "hetero", "heterox": "hetero-x (lateral)", "heteroz": "hetero-z (depth)",
+             "soilhomo": "soil homo", "soilheterox": "soil hetero-x (lateral)", "soilheteroz": "soil hetero-z (depth)"}
 PARENT_NAME = "swcstudy_parent"
 PREFIX = "swcstudy_"
 
@@ -148,10 +273,41 @@ class Design:
     dist: str
     n: int
     k: int
+    pin: str = "k"      # 'k' = legacy (K decides what is free); else a PIN_KNOWN key and k = number of FREE parameters
+    err: int = 0        # relative error of the pinned values [%] (only for ERR_PINS)
+    em: str = em_options.DEFAULT_EM   # EM inversion method tag (em_options.EM_METHODS); 'base' = the scenario's own
 
     @property
     def name(self) -> str:
-        return f"{PREFIX}smc{self.smc}_ws{self.ws}_{self.reg}_{self.dist}_n{self.n}_free{self.k}"
+        base = f"{PREFIX}smc{self.smc}_ws{self.ws}_{self.reg}_{self.dist}_n{self.n}_free{self.k}"
+        if self.pin != "k":                                             # new factors: only in the name when not default
+            base += f"_pin{self.pin}"
+        if self.err:
+            base += f"_err{err_tag(self.err)}"
+        return base + (f"_em{self.em}" if self.em != em_options.DEFAULT_EM else "")
+
+
+def err_tag(err: int) -> str:
+    """10 -> 'p10', -20 -> 'm20' (no sign characters in scenario / folder names)."""
+    return f"{'p' if err > 0 else 'm'}{abs(int(err))}"
+
+
+def parse_err_tag(tag: str) -> int | None:
+    """Inverse of ``err_tag`` for a non-zero error (None when ``tag`` is not one)."""
+    if len(tag) < 2 or tag[0] not in "pm" or not tag[1:].isdigit() or not 0 < int(tag[1:]) < 100:
+        return None
+    return int(tag[1:]) if tag[0] == "p" else -int(tag[1:])
+
+
+def canonical_pin(k: int, pin: str) -> tuple[int, str]:
+    """(k, pin) of a design.  ``pin != 'k'``: K = number of free parameters; 'none' (all free) and 'all' (all
+    pinned) ARE the legacy K = 4 / K = 0 designs, so they take those names (and reuse old runs)."""
+    if pin == "k":
+        return int(k), "k"
+    if pin not in PIN_KNOWN:
+        raise ValueError(f"unknown pin {pin!r}; choose from {PIN_CHOICES}")
+    k_eff = len(PARAMS) - len(PIN_KNOWN[pin])
+    return k_eff, ("k" if pin in ("none", "all") else pin)
 
 
 def parse_name(name: str) -> Design | None:
@@ -159,8 +315,26 @@ def parse_name(name: str) -> Design | None:
     if not name.startswith(PREFIX):
         return None
     try:
-        smc, ws, reg, dist, n, k = name[len(PREFIX):].split("_")
-        return Design(smc[3:], ws[2:], reg, dist, int(n[1:]), int(k[4:]))
+        parts = name[len(PREFIX):].split("_")
+        pin, err, em = "k", 0, em_options.DEFAULT_EM
+        smc, ws, reg, dist, n, k = parts[:6]
+        rest = parts[6:]
+        if rest and rest[0].startswith("pin"):
+            pin = rest.pop(0)[3:]
+            if pin not in PIN_KNOWN:
+                return None
+        if rest and rest[0].startswith("err"):
+            err = parse_err_tag(rest.pop(0)[3:])
+            if err is None or pin not in ERR_PINS:
+                return None
+        if rest and rest[0].startswith("em"):
+            em = rest.pop(0)[2:]
+            if em not in em_options.EM_METHODS or em == em_options.DEFAULT_EM:
+                return None
+        if rest:
+            return None
+        d = Design(smc[3:], ws[2:], reg, dist, int(n[1:]), int(k[4:]), pin, err, em)
+        return d if pin == "k" or canonical_pin(d.k, pin) == (d.k, pin) else None
     except (ValueError, IndexError):
         return None
 
@@ -194,6 +368,7 @@ def survey_x(n: int = SURVEY_N, dx: float = SURVEY_DX) -> np.ndarray:
 def preset_blocks(preset: str, levels: dict) -> list[dict]:
     """A preset is a list of blocks; each block maps factor -> levels (cartesian product)."""
     ref = {f: [REFERENCE[f]] if REFERENCE[f] in levels[f] else [levels[f][-1]] for f in FACTORS}
+    ref["em"] = list(levels["em"])        # the EM method is chosen per run (--em-method): all blocks use all levels
     if preset == "full":
         return [dict(levels)]
     if preset == "oat":
@@ -203,34 +378,53 @@ def preset_blocks(preset: str, levels: dict) -> list[dict]:
         return [{**ref, **free, "n": list(levels["n"])},
                 {**ref, **free, "dist": list(levels["dist"])},
                 {**ref, **free, "reg": list(levels["reg"])}]
+    if preset == "known":
+        # what is known x truths, at the reference n / distribution / regularisation / smc
+        pins = [p for p in levels["pin"] if p != "k"] or [p for p in PIN_CHOICES if p != "k"]
+        return [{**ref, "ws": list(levels["ws"]), "pin": pins, "err": list(levels["err"])}]
     if preset == "smoke":
         two = lambda f: [levels[f][0], levels[f][-1]] if len(levels[f]) > 1 else list(levels[f])
-        return [{**ref, "smc": two("smc"), "ws": ["hetero" if "hetero" in levels["ws"] else levels["ws"][0]],
-                 "n": [1, 5] if {1, 5} <= set(levels["n"]) else two("n"), "k": two("k")}]
+        return [{**ref, "smc": two("smc"), "ws": ref["ws"],
+                 "n": [1, 5] if {1, 5} <= set(levels["n"]) else two("n"),
+                 "k": [1, 4] if {1, 4} <= set(levels["k"]) else two("k")}]      # smoke: K = 1 / 4 (K = 0 merges over n)
     raise ValueError(f"unknown preset {preset!r}")
 
 
 def build_designs(preset: str, levels: dict, survey=None) -> list[Design]:
-    """Unique designs of a preset; designs with identical probe positions are merged."""
+    """Unique designs of a preset; designs with identical probe positions are merged.
+
+    K = 0 (every WS parameter pinned) fits nothing, so it does not depend on ``n`` nor on the
+    distribution: one K = 0 design is kept per (smc, ws, reg), the one with the smallest ``n``.
+    """
     xs = survey_x() if survey is None else np.asarray(survey, dtype=float)
     seen: dict[tuple, Design] = {}
-    for block in preset_blocks(preset, levels):
-        for smc, ws, reg, dist, n, k in itertools.product(*(block[f] for f in FACTORS)):
-            n_eff = min(int(n), len(xs))
-            sig = position_signature(probe_positions(dist, n_eff, xs))
-            key = (smc, ws, reg, n_eff, k, sig)
-            # same positions under another distribution name (n = 1, n = all points): keep the first
-            seen.setdefault(key, Design(smc, ws, reg, dist, n_eff, int(k)))
     order = {f: i for i, f in enumerate(LEVELS["dist"])}
-    return sorted(seen.values(), key=lambda d: (d.smc, d.ws, d.reg, d.k, d.n, order.get(d.dist, 9)))
+    for block in preset_blocks(preset, levels):
+        for smc, ws, reg, dist, n, k, pin, err, em in itertools.product(*(block[f] for f in FACTORS)):
+            n_eff = min(int(n), len(xs))
+            k, pin = canonical_pin(k, pin)
+            err = int(err) if pin in ERR_PINS else 0        # nothing (known) to perturb otherwise
+            d = Design(smc, ws, reg, dist, n_eff, k, pin, err, em)
+            if k == 0:
+                key = (smc, ws, reg, em, 0)
+                cur = seen.get(key)
+                if cur is None or (n_eff, order.get(dist, 9)) < (cur.n, order.get(cur.dist, 9)):
+                    seen[key] = d
+                continue
+            sig = position_signature(probe_positions(dist, n_eff, xs))
+            key = (smc, ws, reg, n_eff, k, pin, err, em, sig)
+            # same positions under another distribution name (n = 1, n = all points): keep the first
+            seen.setdefault(key, d)
+    return sorted(seen.values(), key=lambda d: (d.smc, d.ws, d.reg, d.k, d.pin, d.err, d.em, d.n, order.get(d.dist, 9)))
 
 
 def reg_fields(reg: str, beta: float = BETA_VALUE, gamma: float = GAMMA_VALUE) -> dict:
     if reg not in LEVELS["reg"]:
         raise ValueError(f"unknown regularisation {reg!r}; choose from {LEVELS['reg']}")
     out = {"gamma": float(gamma) if reg in ("gamma", "both") else 0.0}
-    if reg in ("beta", "both"):
-        out["param_grid"] = {"beta": [float(beta)]}      # merged into the parent's param_grid
+    # merged into the parent's param_grid; noreg / gamma pin beta = 0 explicitly, otherwise the pipeline's
+    # default beta sweep (em_options.DEFAULT_BETA_SWEEP) would turn the "no lateral smoothing" arms into sweeps
+    out["param_grid"] = {"beta": [float(beta)] if reg in ("beta", "both") else [0.0]}
     return out
 
 
@@ -244,6 +438,49 @@ def biased_start(fields: dict, base_p0: list, k: int, bias: float) -> dict:
         if p != "a":
             p0[idx[p]] = round(float(p0[idx[p]]) * (1.0 + bias), 6)
     return {**fields, "lab_p0": p0}
+
+
+def ws_truth_baseline(ws: str, n_layers: int = N_LAYERS) -> list[list[float]]:
+    """Per-layer baseline truth [a, m, sigma_w, sigma_s] of a ``ws`` case (generator defaults + the layer overrides).
+
+    For the lateral cases (``ws_xy_variation``) m / sigma_s vary per point on top of this baseline, so it is
+    the value 'known from sampling' at a typical point, not the per-point truth.
+    """
+    base = dict(zip(PARAMS, WS_BASELINE[ws]))
+    layers = (WS_FIELDS[ws].get("ws_layer_params") or {})
+    out = []
+    for l in range(n_layers):
+        p = {**base, **layers.get(str(l), {})}
+        out.append([float(p[q]) for q in PARAMS])
+    return out
+
+
+def ws_pinned(pin: str, truth_layers: list[list[float]], bias: float = P0_BIAS, err: int = 0) -> dict:
+    """Scenario fields for a 'what is known' design: the PIN_KNOWN[pin] parameters are pinned at their
+    (per-layer) truth x (1 + err/100); the others are free and start at truth x (1 + bias).
+
+    Same rule as ``ws_freedom`` when ``a`` is free: it starts at 1.0 with bounds [0.2, 5] (the truth 0.5 sits
+    on the default lower bound and L-BFGS-B would clip every member to it).
+
+    A pinned value needs no bounds entry, even outside the defaults: the calibration gives it the degenerate
+    bound (value, value).
+    """
+    known = set(PIN_KNOWN[pin])
+    fields: dict = {"ws_fixed_params": {p: p in known for p in PARAMS}}
+    p0 = []
+    for row in truth_layers:
+        r = list(row)
+        for i, q in enumerate(PARAMS):
+            if q in known:
+                if err:
+                    r[i] = round(r[i] * (1.0 + err / 100.0), 6)
+                continue
+            r[i] = 1.0 if q == "a" else round(r[i] * (1.0 + bias), 6)
+        p0.append(r)
+    fields["lab_p0"] = p0[0] if all(r == p0[0] for r in p0) else p0      # flat unless the layers differ
+    if "a" not in known:
+        fields["ws_bounds"] = {"a": [0.2, 5.0]}
+    return fields
 
 
 def probe_depths(parent: dict) -> list[float]:
@@ -281,14 +518,28 @@ def build_study_config(parent_raw: dict, designs: list[Design], *, runs_dir: str
         smc_fields = dict(SMC_FIELDS[d.smc])
         if d.smc == "hetero" and smc_full_range:
             smc_fields["full_range_gradient"] = True
-        fields = {**smc_fields, **copy.deepcopy(WS_FIELDS[d.ws]), **reg_fields(d.reg, beta, gamma),
-                  **ws_freedom(d.k, base_p0)}
-        fields = biased_start(fields, base_p0, d.k, p0_bias)
+        fields = {**smc_fields, **copy.deepcopy(WS_FIELDS[d.ws]), **reg_fields(d.reg, beta, gamma)}
+        if d.em != em_options.DEFAULT_EM:                            # EM method of Step 1 (merged into the parent's param_grid)
+            fields.setdefault("param_grid", {}).update(em_options.em_param_grid(d.em))
+            if em_options.em_fixed_depths(d.em) is not None:
+                fields["fixed_depths"] = em_options.em_fixed_depths(d.em)
+        ws_p0 = list(WS_BASELINE[d.ws])                              # calibration prior = baseline truth of the ws case
+        if d.pin == "k":                                             # legacy: K frees sigma_s, m, sigma_w, a in turn
+            fields.update(ws_freedom(d.k, ws_p0))
+            fields = biased_start(fields, ws_p0, d.k, p0_bias)
+            if "lab_p0" not in fields and ws_p0 != base_p0:          # non-legacy baseline: the parent's lab_p0 is not the truth
+                fields["lab_p0"] = ws_p0
+        else:                                                        # what is known is pinned at the (per-layer) truth
+            n_layers = len(parent.get("depths0") or []) + 1
+            fields.update(ws_pinned(d.pin, ws_truth_baseline(d.ws, n_layers), p0_bias, d.err))
         cfg[d.name] = {
             "extends": PARENT_NAME,
             "description": (f"SWC design study: smc={d.smc}, ws={d.ws}, reg={d.reg}, probes={d.dist} "
                             f"n={d.n}, K={d.k} free WS parameter(s) "
-                            f"({', '.join(sweeps.FREE_ORDER[:d.k])})."),
+                            + (f"({', '.join(sweeps.FREE_ORDER[:d.k])})." if d.pin == "k" else
+                               f"(known = pinned: {', '.join(PIN_KNOWN[d.pin])}"
+                               + (f", with {d.err:+d} % error" if d.err else "") + ").")
+                            + (f" EM method: {em_options.method_name(d.em)}." if d.em != em_options.DEFAULT_EM else "")),
             "output_dir": os.path.join(runs_dir, d.name),
             "cache_tag": d.name,
             "num_swc_positions": d.n,
@@ -397,7 +648,9 @@ def write_summary(rows: list[dict], path: str) -> None:
 # --------------------------------------------------------------------------
 _DIST_COLORS = {"spread": "#1b9e77", "clustered": "#d95f02", "random": "#7570b3"}
 _REG_COLORS = {"noreg": "#555555", "beta": "#e6ab02", "gamma": "#66a61e", "both": "#e7298a"}
-_TRUTH_ORDER = [("homo", "homo"), ("homo", "hetero"), ("hetero", "homo"), ("hetero", "hetero")]
+_SMC_ORDER = ("homo", "homowet", "hetero")
+_TRUTH_ORDER = [(smc, ws) for smc in _SMC_ORDER for ws in ("homo", "heterox", "heteroz", "hetero")]
+_TRUTH_ORDER_SOIL = [(smc, ws) for smc in _SMC_ORDER for ws in ("soilhomo", "soilheterox", "soilheteroz")]
 
 
 def load_summary(path: str):
@@ -406,16 +659,25 @@ def load_summary(path: str):
     for c in ("n", "k", "n_probes"):
         df[c] = pd.to_numeric(df[c], errors="coerce")
     df["rmse_truth"] = pd.to_numeric(df["rmse_truth"], errors="coerce")
+    if "pin" not in df:                                   # summaries written before the 'pin' factor
+        df["pin"] = "k"
+    df["pin"] = df["pin"].fillna("k")
+    if "err" not in df:                                   # summaries written before the 'err' factor
+        df["err"] = 0
+    df["err"] = pd.to_numeric(df["err"], errors="coerce").fillna(0).astype(int)
+    if "em" not in df:                                    # summaries written before the 'em' factor
+        df["em"] = em_options.DEFAULT_EM
+    df["em"] = df["em"].fillna(em_options.DEFAULT_EM)
     return df
 
 
 def _truth_label(smc: str, ws: str) -> str:
-    return f"SMC {smc} / WS {ws}"
+    return f"SMC {smc} / WS {WS_LABELS.get(ws, ws)}"
 
 
 def _truths(df) -> list[tuple[str, str]]:
     have = set(zip(df["smc"], df["ws"]))
-    return [t for t in _TRUTH_ORDER if t in have]
+    return [t for t in _TRUTH_ORDER + _TRUTH_ORDER_SOIL if t in have]
 
 
 def expand_degenerate(df, n_survey: int = SURVEY_N):
@@ -433,7 +695,38 @@ def expand_degenerate(df, n_survey: int = SURVEY_N):
                     r["dist"] = dist
                     extra.append(r)
                     keys.add((r["smc"], r["ws"], r["reg"], r["k"]))
+    extra += _broadcast_k0(df, extra)
     return pd.concat([df, pd.DataFrame(extra)], ignore_index=True) if extra else df
+
+
+def _broadcast_k0(df, already=()):
+    """K = 0 rows copied to every (n, distribution) of the study.
+
+    K = 0 pins every WS parameter, so nothing is calibrated and the result cannot depend on the number or the
+    distribution of the probes: the plan runs it ONCE per (smc, ws, reg, ...) (``build_designs``). The figures
+    that compare n / distribution need the K = 0 floor at every n / distribution, otherwise its column / bars
+    are empty (heat map, distribution effect, truth effect). The copies are labelled with the (n, dist) they stand
+    for; their ``scenario`` / ``run_dir`` stay those of the one real run.
+    """
+    if "k" not in df or not (df["k"] == 0).any():
+        return []
+    ns = sorted(df.loc[df["k"] > 0, "n"].unique()) or sorted(df["n"].unique())
+    dists = list(df["dist"].unique())
+    keys = [c for c in ("smc", "ws", "reg", "pin", "err", "em") if c in df]
+    have = {tuple(r[c] for c in (*keys, "n", "dist")) for _, r in df[df["k"] == 0].iterrows()}
+    have |= {tuple(r[c] for c in (*keys, "n", "dist")) for r in already if r["k"] == 0}
+    out = []
+    for _, r in df[df["k"] == 0].drop_duplicates(subset=keys).iterrows():
+        for n in ns:
+            for dist in dists:
+                if tuple([*(r[c] for c in keys), n, dist]) in have:
+                    continue
+                c = r.copy()
+                c["n"], c["dist"] = n, dist
+                if "n_probes" in c:
+                    c["n_probes"] = n
+                out.append(c)
+    return out
 
 
 def _ok(df):
@@ -515,8 +808,12 @@ def plot_rmse_vs_k(df, out_dir, reg_ref="noreg"):
     return _save(fig, out_dir, "fig_rmse_vs_k.png")
 
 
-def plot_heatmap_n_k(df, out_dir, reg_ref="noreg", dist_ref="spread"):
-    """RMSE heat map number of probes x K, one panel per truth."""
+def plot_heatmap_n_k(df, out_dir, reg_ref="noreg", dist_ref="spread", fname="fig_heatmap_n_vs_k.png", vlim=None):
+    """RMSE heat map number of probes x K, one panel per truth.
+
+    ``fname`` / ``vlim`` = (vmin, vmax): used by ``plot_heatmap_variants`` so that the heat maps of the other
+    distributions / regularisations are written to their own file on one common colour scale.
+    """
     import matplotlib.pyplot as plt
     d = _ok(expand_degenerate(df)); d = d[d["reg"] == _ref_reg(d, reg_ref)]
     dist_ref = dist_ref if dist_ref in set(d["dist"]) else (d["dist"].iloc[0] if len(d) else dist_ref)
@@ -524,7 +821,7 @@ def plot_heatmap_n_k(df, out_dir, reg_ref="noreg", dist_ref="spread"):
     if d.empty:
         return None
     fig, axes = plt.subplots(1, len(truths), figsize=(3.6 * len(truths) + 1, 3.4), squeeze=False)
-    vmin, vmax = d["rmse_truth"].min(), d["rmse_truth"].max(); im = None
+    vmin, vmax = vlim if vlim else (d["rmse_truth"].min(), d["rmse_truth"].max()); im = None
     for ax, (smc, ws) in zip(axes[0], truths):
         sub = d[(d["smc"] == smc) & (d["ws"] == ws)]
         ns, ks = sorted(sub["n"].unique()), sorted(sub["k"].unique())
@@ -540,7 +837,34 @@ def plot_heatmap_n_k(df, out_dir, reg_ref="noreg", dist_ref="spread"):
         ax.set_title(_truth_label(smc, ws), fontsize=9); ax.set_xlabel("K free WS"); ax.set_ylabel("n SWC positions")
     fig.colorbar(im, ax=axes.ravel().tolist(), label="RMSE θ [m³/m³]", shrink=0.9)
     fig.suptitle(f"RMSE θ vs truth (probes: {dist_ref}, reg: {_ref_reg(d, reg_ref)})", y=1.02)
-    return _save(fig, out_dir, "fig_heatmap_n_vs_k.png")
+    return _save(fig, out_dir, fname)
+
+
+def plot_heatmap_variants(df, out_dir, reg_ref="noreg", dist_ref="spread"):
+    """One extra n x K heat map per (distribution, regularisation) other than the reference one.
+
+    Files ``fig_heatmap_n_vs_k_<dist>_<reg>.png``, all on the same colour scale (the one of the whole study) so
+    they can be compared with each other. A combination with fewer than two n levels has no heat map and is
+    skipped: with ``--preset main`` only the other distributions at reg = reference get one (distribution and
+    regularisation are only run at n = 5 there); ``--preset full`` fills every combination.
+    """
+    d = _ok(expand_degenerate(df))
+    if d.empty:
+        return []
+    reg_ref = _ref_reg(d, reg_ref)
+    dist_ref = dist_ref if dist_ref in set(d["dist"]) else d["dist"].iloc[0]
+    vlim = (d["rmse_truth"].min(), d["rmse_truth"].max())
+    order = {x: i for i, x in enumerate(LEVELS["dist"])}
+    paths = []
+    for dist in sorted(set(d["dist"]), key=lambda x: order.get(x, 9)):
+        for reg in LEVELS["reg"]:
+            if (dist, reg) == (dist_ref, reg_ref) or reg not in set(d["reg"]):
+                continue
+            # K = 0 is broadcast over n (expand_degenerate): count the n levels that were really run, K >= 1 only
+            if d[(d["dist"] == dist) & (d["reg"] == reg) & (d["k"] > 0)]["n"].nunique() < 2:
+                continue
+            paths.append(plot_heatmap_n_k(df, out_dir, reg, dist, f"fig_heatmap_n_vs_k_{dist}_{reg}.png", vlim))
+    return [p for p in paths if p]
 
 
 def plot_distribution_effect(df, out_dir, reg_ref="noreg", n_ref=None):
@@ -603,7 +927,7 @@ def plot_truth_effect(df, out_dir, reg_ref="noreg", dist_ref="spread", n_ref=Non
     dist_ref = dist_ref if dist_ref in set(d["dist"]) else d["dist"].iloc[0]
     d = d[(d["n"] == n_ref) & (d["dist"] == dist_ref)]
     fig, ax = plt.subplots(figsize=(5.2, 3.6))
-    for (smc, ws), mk in zip(_truths(d), "osD^"):
+    for (smc, ws), mk in zip(_truths(d), itertools.cycle("osD^v<>p*h")):   # one marker per truth (>= 6 with heterox / heteroz)
         g = d[(d["smc"] == smc) & (d["ws"] == ws)].sort_values("k")
         ax.plot(g["k"], g["rmse_truth"], f"{mk}-", label=_truth_label(smc, ws))
     ax.set_xlabel("K free WS"); ax.set_ylabel("RMSE θ [m³/m³]"); ax.grid(alpha=0.3); ax.legend(fontsize=7)
@@ -668,7 +992,16 @@ def plot_residual_distribution(df, out_dir, residual_dir, reg_ref="noreg", k_ref
     return _save(fig, out_dir, "fig_residual_distribution.png")
 
 
-def make_plots(df, out_dir: str, reg_ref: str = "noreg") -> list[str]:
+def plot_design_overview(df, out_dir, realization: int = 0, reg_ref: str = "noreg"):
+    """Probe layouts + truth SMC (t0) + truth WS, homogeneous and heterogeneous (plots/swc_design_overview.py)."""
+    from plots import swc_design_overview
+    rows = df.to_dict("records")
+    return swc_design_overview.plot_design_and_truth(
+        rows, out_dir, survey_x(), probe_positions, n_ref=REFERENCE["n"], dist_ref=REFERENCE["dist"],
+        realization=realization, ref={**REFERENCE, "reg": _ref_reg(df, reg_ref)})
+
+
+def make_plots(df, out_dir: str, reg_ref: str = "noreg", realization: int = 0) -> list[str]:
     import matplotlib
     matplotlib.use("Agg")
     ok = _ok(df)
@@ -677,10 +1010,12 @@ def make_plots(df, out_dir: str, reg_ref: str = "noreg") -> list[str]:
         return []
     res = os.path.join(out_dir, "residuals")
     paths = [plot_rmse_vs_nswc(df, out_dir, reg_ref), plot_rmse_vs_k(df, out_dir, reg_ref),
-             plot_heatmap_n_k(df, out_dir, reg_ref), plot_distribution_effect(df, out_dir, reg_ref),
+             plot_heatmap_n_k(df, out_dir, reg_ref), *plot_heatmap_variants(df, out_dir, reg_ref),
+             plot_distribution_effect(df, out_dir, reg_ref),
              plot_regularisation_effect(df, out_dir), plot_truth_effect(df, out_dir, reg_ref),
              plot_calibrated_vs_uncalibrated(df, out_dir, reg_ref),
-             plot_residual_distribution(df, out_dir, res, reg_ref)]
+             plot_residual_distribution(df, out_dir, res, reg_ref),
+             plot_design_overview(df, out_dir, realization, reg_ref)]
     return [p for p in paths if p]
 
 
@@ -731,6 +1066,17 @@ def realization_from_config(cfg_path: str) -> int:
         return 0
 
 
+def em_levels(df) -> list[str]:
+    """EM methods present in a summary, 'base' first."""
+    have = list(dict.fromkeys(df["em"])) if len(df) else [em_options.DEFAULT_EM]
+    return sorted(have, key=lambda e: (e != em_options.DEFAULT_EM, e))
+
+
+def em_out_dir(out_dir: str, em: str, ems: list[str]) -> str:
+    """Figures of the only / base method stay in ``out_dir``; with several methods the others get ``em_<tag>/``."""
+    return out_dir if em == em_options.DEFAULT_EM or len(ems) == 1 else os.path.join(out_dir, f"em_{em}")
+
+
 def analyze(designs: list[Design], out_dir: str, survey, realization: int, reg_ref: str,
             log_file: str = RUN_LOG) -> list[dict]:
     """Collect the latest run of every design from the run log, write summary/report/plots."""
@@ -738,9 +1084,32 @@ def analyze(designs: list[Design], out_dir: str, survey, realization: int, reg_r
     rows = [summary_row(d, latest.get(d.name), out_dir, survey, realization) for d in designs]
     write_summary(rows, os.path.join(out_dir, "study_summary.csv"))
     df = load_summary(os.path.join(out_dir, "study_summary.csv"))
-    write_report(df, os.path.join(out_dir, "study_report.md"), reg_ref)
-    for p in make_plots(df, out_dir, reg_ref):
-        print(f"[study] figure: {p}")
+    ems = em_levels(df)
+    for em in ems:                          # one set of tables / figures per EM method (plots group by smc / ws / k ...)
+        sub = df[df["em"] == em]
+        odir = em_out_dir(out_dir, em, ems)
+        os.makedirs(odir, exist_ok=True)
+        legacy = sub[sub["pin"] == "k"]     # K-based plots / tables; the 'known' designs are in study_summary.csv
+        write_report(legacy, os.path.join(odir, "study_report.md"), reg_ref)
+        for p in make_plots(legacy, odir, reg_ref, realization):
+            print(f"[study] figure: {p}")
+    try:                                    # parameter recovery (start / truth / fitted) from the run reports
+        import ws_recovery
+        rec = ws_recovery.collect({r["scenario"]: r["run_dir"] for r in rows if r.get("run_dir")})
+        print(f"[study] WS recovery: {len(rec)} rows -> {ws_recovery.write_csv(rec, os.path.join(out_dir, 'study_ws_recovery.csv'))}")
+        from plots.ws_recovery_fig import plot_ws_recovery
+        from plots.known_error_fig import plot_known_error
+        for em in ems:
+            sub = df[df["em"] == em]
+            odir = em_out_dir(out_dir, em, ems)
+            names = set(sub["scenario"])
+            rec_em = [r for r in rec if r.get("scenario") in names]
+            for fig_path in (plot_ws_recovery(rec_em, odir),
+                             plot_known_error(sub, rec_em, odir, ERR_PINS, PIN_KNOWN, PARAMS, REFERENCE)):
+                if fig_path:
+                    print(f"[study] figure: {fig_path}")
+    except Exception as e:                  # never let the extra table break the study analysis
+        print(f"[study] WS recovery table skipped: {type(e).__name__}: {e}")
     return rows
 
 
@@ -754,13 +1123,29 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--preset", choices=["smoke", "oat", "main", "full"], default="oat")
+    ap.add_argument("--preset", choices=["smoke", "oat", "main", "full", "known"], default=None,
+                    help="design preset (default: oat; full when only --free-k 0 is requested, so that "
+                         "every requested truth gets its floor run; known when --pin is given)")
     ap.add_argument("--n-swc", nargs="+", type=int, help=f"numbers of SWC positions (default {LEVELS['n']})")
     ap.add_argument("--dist", nargs="+", choices=LEVELS["dist"], help="probe distributions")
-    ap.add_argument("--smc", nargs="+", choices=LEVELS["smc"], help="truth soil moisture")
-    ap.add_argument("--ws", nargs="+", choices=LEVELS["ws"], help="truth Waxman-Smits parameters")
-    ap.add_argument("--free-k", nargs="+", type=int, choices=[1, 2, 3, 4], help="numbers of free WS parameters")
+    ap.add_argument("--smc", nargs="+", choices=SMC_CHOICES,
+                    help="truth soil moisture: homo (uniform, very dry 0.05), homowet (uniform 0.20 = mean of hetero), "
+                         "hetero (gradient)")
+    ap.add_argument("--ws", nargs="+", choices=WS_CHOICES,
+                    help="truth Waxman-Smits parameters: homo | hetero (legacy: m, sigma_s along x + a, sigma_w with depth) "
+                         "| heterox (m, sigma_s along x only) | heteroz (m, sigma_s with depth only) "
+                         "| soilhomo / soilheterox / soilheteroz (same cases, soil-like baseline a, m, sigma_w, sigma_s = "
+                         "0.8, 2, 100, 100 instead of 0.5, 3, 500, 100)")
+    ap.add_argument("--n-free", "--free-k", dest="free_k", nargs="+", type=int, choices=list(K_CHOICES),
+                    help="n_free = numbers of free WS parameters (NOT the Step 5 stack depth K_stack) (0 = all pinned: floor set by the inverted EC)")
     ap.add_argument("--reg", nargs="+", choices=LEVELS["reg"], help="regularisation: noreg beta gamma both")
+    ap.add_argument("--pin", nargs="+", choices=PIN_CHOICES,
+                    help="what is KNOWN (pinned at the truth), the others are free: none | sw (sigma_w) | sws (sigma_w, "
+                         "sigma_s) | am (a, m) | all; 'k' (default) = legacy, K decides. none / all are the K = 4 / K = 0 runs")
+    ap.add_argument("--err", nargs="+", type=int,
+                    help="error of the KNOWN (pinned) values in percent, e.g. -20 -10 10 20; 0 (the reference) is "
+                         "always included. Preset 'known' only, pins sw / sws / am")
+    em_options.add_em_arg(ap, multiple=True, default=em_options.STUDY_DEFAULT_EM)
     ap.add_argument("--beta", type=float, default=BETA_VALUE, help="beta used by reg beta/both")
     ap.add_argument("--gamma", type=float, default=GAMMA_VALUE, help="gamma used by reg gamma/both")
     ap.add_argument("--p0-bias", type=float, default=P0_BIAS,
@@ -787,9 +1172,25 @@ def main(argv: list[str] | None = None) -> int:
     RANDOM_SEED = args.seed
     levels = {f: tuple(v) for f, v in LEVELS.items()}
     for f, v in (("n", args.n_swc), ("dist", args.dist), ("smc", args.smc), ("ws", args.ws),
-                 ("k", args.free_k), ("reg", args.reg)):
+                 ("k", args.free_k), ("reg", args.reg), ("pin", args.pin), ("em", args.em_method)):
         if v:
             levels[f] = tuple(v)
+    if not args.em_method:                  # default solver of the synthetic study (--em-method base = legacy names)
+        levels["em"] = (em_options.STUDY_DEFAULT_EM,)
+    if args.preset is None:
+        args.preset = "known" if args.pin or args.err else "full" if levels["k"] == (0,) else "oat"
+    if args.preset == "known" and not args.ws:
+        levels["ws"] = KNOWN_WS             # separate lateral / depth heterogeneity (use --ws hetero for the legacy mix)
+    if args.err:
+        bad = [e for e in args.err if abs(e) >= 100]
+        if bad:
+            ap.error(f"--err is in percent, between -99 and 99 (got {bad})")
+        if any(args.err):
+            if args.preset != "known":
+                ap.error(f"--err needs --preset known (got --preset {args.preset})")
+            if args.pin and not set(args.pin) & set(ERR_PINS):
+                ap.error(f"--err has no effect with --pin {' '.join(args.pin)}; use one of {' '.join(ERR_PINS)}")
+        levels["err"] = tuple(dict.fromkeys([0, *args.err]))
     survey = survey_x(args.survey_n, args.survey_dx)
     designs = build_designs(args.preset, levels, survey)
     if not designs:
@@ -820,6 +1221,9 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"Study config : {cfg_path}  ({len(designs)} designs, preset '{args.preset}', base '{args.base}')")
         print(f"Probe depths : {depths} m   survey x = {survey.tolist()}")
+        if any(d.ws == "hetero" for d in designs):
+            print("Note         : ws 'hetero' mixes lateral (m, sigma_s along x) and depth (a, sigma_w) variation; "
+                  "'heterox' (lateral only) and 'heteroz' (depth only) separate them.")
         for d in designs:
             print(f"  $ {' '.join(pipeline_command(d, cfg_path, probe_csv[d.name], args.mode, args.fast, extra, args.log_file))}")
         if args.dry_run:

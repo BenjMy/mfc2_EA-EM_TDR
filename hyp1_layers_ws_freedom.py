@@ -30,9 +30,21 @@ Usage
     python hyp1_layers_ws_freedom.py --fast               # quick smoke test of everything
     python hyp1_layers_ws_freedom.py                      # full study (long)
     python hyp1_layers_ws_freedom.py --designs L3 --free-k 1 2   # a subset
+    python hyp1_layers_ws_freedom.py --data synthetic --designs L3 --free-k 4 --stage calibrate
+    python hyp1_layers_ws_freedom.py --data synthetic --designs L3 --free-k 4 --stage map
+    python hyp1_layers_ws_freedom.py --data synthetic --designs L3 --free-k 4 --stage map --plot-map  # redraw only
     python hyp1_layers_ws_freedom.py --design L3b=0.2,0.5 --designs L3b   # own design
     python hyp1_layers_ws_freedom.py --fast -- --em-footprint-diagnostic  # flags after
                                                   # '--' go to run_one_scenario.sh
+    python hyp1_layers_ws_freedom.py --mirror d0p225_wslens --truth both  # each design ALSO against
+                                                  # a mirror generated with its own layering
+
+``--truth`` (synthetic mirror only): ``base`` (default) scores every design against the mirror given with
+``--mirror`` (its truth is averaged onto the design's layers); ``own`` runs each design on a mirror whose truth
+has the design's own layering (found automatically: same ``*_depths.npy`` and same ``truth_settings.json`` as the
+base mirror); ``both`` does both (scenarios ``real_study_<design>_own_free<K>`` for the own-truth runs, column
+``truth`` in the summary). A missing own mirror stops the run and prints the ``generate_synthetic_real_mirror.py``
+command that makes it.
 
 ``--fast`` = ``--quick --quick-epochs 2`` + ``em_subsample = probes`` (only EM points
 within 5 m of a TDR probe). It is a SMOKE TEST (the calibration works, maps do not):
@@ -41,8 +53,12 @@ never a result.
 from __future__ import annotations
 
 import argparse
+import glob
+import json
 import os
 import sys
+
+import numpy as np
 
 import hyp_common as hc
 import scenario_loader as sl
@@ -75,7 +91,10 @@ DESIGNS = {
 # Order in which WS parameters are freed.
 FREE_ORDER = ("sigma_s", "m", "sigma_w", "a")
 
-SUMMARY_COLUMNS = ["scenario", "design", "k_free"]
+SUMMARY_COLUMNS = ["scenario", "design", "k_free", "truth"]
+
+# Data fields a child takes from its own-truth mirror (everything else comes from the parent)
+MIRROR_DATA_FIELDS = ("em_data_dir", "tdr_data_dir", "coord_file", "ground_truth_dir", "em_unit")
 
 
 # --------------------------------------------------------------------------
@@ -126,8 +145,109 @@ def ws_freedom(k: int, base_p0: list[float]) -> dict:
     return fields
 
 
-def scenario_name(design: str, k: int) -> str:
-    return f"real_study_{design}_free{k}"
+def scenario_name(design: str, k: int, own: bool = False) -> str:
+    return f"real_study_{design}{'_own' if own else ''}_free{k}"
+
+
+# --------------------------------------------------------------------------
+# Own-truth mirrors (--truth own / both)
+# --------------------------------------------------------------------------
+def mirror_truth_info(gt_dir: str | None) -> tuple[list[float] | None, dict | None]:
+    """(interface depths, truth_settings.json) of a mirror's ground_truth/ folder; (None, None) if unreadable."""
+    if not gt_dir or not os.path.isdir(gt_dir):
+        return None, None
+    files = sorted(glob.glob(os.path.join(gt_dir, "em_epoch*_depths.npy")))
+    depths = [float(v) for v in np.atleast_1d(np.load(files[0]))] if files else None
+    settings = None
+    p = os.path.join(gt_dir, "truth_settings.json")
+    if os.path.isfile(p):
+        with open(p, encoding="utf-8") as f:
+            settings = json.load(f)
+    return depths, settings
+
+
+def normalize_settings(settings: dict | None) -> dict | None:
+    """truth_settings.json with the defaults of older mirrors filled in (no data_forward = CS)."""
+    if settings is None:
+        return None
+    return {**settings, "data_forward": settings.get("data_forward", "CS")}
+
+
+def same_depths(a, b) -> bool:
+    return a is not None and b is not None and len(a) == len(b) and np.allclose(a, b)
+
+
+def find_own_mirror(depths0: list[float], settings: dict | None, root: str = hc.SYNTHETIC_ROOT) -> str | None:
+    """Tag of a mirror under ``root`` whose truth has the layering ``depths0`` and the same truth_settings."""
+    for tag in hc.list_mirrors(root):
+        d, s = mirror_truth_info(os.path.join(root, tag, "ground_truth"))
+        if same_depths(d, depths0) and normalize_settings(s) == normalize_settings(settings):
+            return tag
+    return None
+
+
+def depths_tag(depths0: list[float]) -> str:
+    return "d" + "-".join(f"{v:g}".replace(".", "p") for v in depths0)
+
+
+def generate_command(depths0: list[float], settings: dict | None) -> str:
+    """generate_synthetic_real_mirror.py command for a mirror like the base one with layering ``depths0``."""
+    s = settings or {}
+    ws = s.get("ws_truth", "constant")
+    cmd = ["python generate_synthetic_real_mirror.py", f"--ws-truth {ws}",
+           "--depths0 " + " ".join(f"{v:g}" for v in depths0)]
+    if s.get("ws_vary"):
+        cmd.append("--ws-vary " + " ".join(s["ws_vary"]))
+    if "smc_anomaly" in s:
+        cmd += [f"--smc-anomaly {s['smc_anomaly']:g}", f"--smc-anomaly-time-mod {s.get('time_mod', 0.5):g}",
+                f"--smc-anomaly-sigma {s.get('sigma_m', 40.0):g}"]
+    if ws == "lens" and s.get("lens"):
+        ln = s["lens"]
+        cmd += ["--ws-lens-center " + " ".join(f"{v:g}" for v in ln["center_frac"]),
+                "--ws-lens-sigma " + " ".join(f"{v:g}" for v in ln["sigma_m"]),
+                f"--ws-lens-angle {ln['angle_deg']:g}",
+                "--ws-lens-layers " + " ".join(str(v) for v in ln["layers"]), f"--ws-lens-amp {ln['amp']:g}"]
+    if ws == "ramp" and s.get("ramp"):
+        cmd += [f"--ws-ramp-x {s['ramp']['x_frac']:g}", f"--ws-ramp-width {s['ramp']['width_m']:g}"]
+    df = normalize_settings(s)["data_forward"]
+    suffix = ""
+    if df != "FSlin":                     # the generator default
+        cmd.append(f"--data-forward {df}")
+        suffix = f"_df{df}"
+    inst = s.get("instrument")
+    if inst:
+        import em_instruments
+        cmd += [f"--instrument {inst['name']}", f"--orientation {inst['orientation']}"]
+        if inst.get("height") is not None:
+            cmd.append(f"--height {inst['height']:g}")
+        if inst.get("eca_noise_abs") is not None:
+            cmd.append(f"--eca-noise-abs {inst['eca_noise_abs']:g}")
+        it = em_instruments.tag(inst["name"], inst["orientation"], inst.get("height"))
+        suffix += f"_{it}" if it else ""
+    cmd.append(f"--tag {depths_tag(depths0)}_ws{ws}{suffix}")
+    return (" ".join(cmd) + "   # stations, epochs, layout and seed at their defaults: "
+            "add them if the base mirror used other values")
+
+
+def own_children(design: str, depths0: list[float], ks: list[int], tag: str, base_p0: list[float],
+                 cond_hi, out_dir: str, root: str = hc.SYNTHETIC_ROOT) -> dict:
+    """The children of one design on its own-truth mirror ``tag``."""
+    own_raw = hc.resolve_base(os.path.join(root, tag, f"{hc.SYNTHETIC_BASE}_{tag}.json"), f"{hc.SYNTHETIC_BASE}_{tag}")
+    data = {k: own_raw[k] for k in MIRROR_DATA_FIELDS if k in own_raw}
+    out = {}
+    for k in ks:
+        out[scenario_name(design, k, own=True)] = {
+            "extends": parent_name(),
+            "description": (f"Design {design} depths0={depths0}, K={k} free WS parameter(s), on the mirror '{tag}' "
+                            f"whose truth has the same layering (own truth)."),
+            **data,
+            "depths0": list(depths0),
+            "cond_ranges": [list(cond_hi) for _ in range(len(depths0) + 1)],
+            "output_dir": os.path.join(out_dir, f"{design}_own"),
+            "cache_tag": f"real_study_{design}_own_{tag}",
+            **ws_freedom(k, base_p0),
+        }
+    return out
 
 
 def parent_name() -> str:
@@ -136,8 +256,12 @@ def parent_name() -> str:
 
 def build_study_config(base_raw: dict, designs: dict[str, list[float]], ks: list[int],
                        tdr_depths=TDR_DEPTHS, fast: bool = False,
-                       out_dir: str | None = None) -> dict:
-    """Study scenarios file content: one parent + one child per (design, K)."""
+                       out_dir: str | None = None, truth: str = "base",
+                       own_mirrors: dict[str, str] | None = None) -> dict:
+    """Study scenarios file content: one parent + one child per (design, K).
+
+    ``truth`` = base | own | both (see the module docstring); ``own_mirrors`` = {design: mirror tag} for own / both
+    (a design whose layering is the base mirror's own uses the base children)."""
     out_dir = out_dir or OUT_DIR
     parent = hc.make_parent(
         base_raw, cache_tag="real_study_parent", out_dir=out_dir, fast=fast,
@@ -150,7 +274,13 @@ def build_study_config(base_raw: dict, designs: dict[str, list[float]], ks: list
         f"Parent '{parent_name()}' = copy of the base scenario; children differ only by "
         "depths0 / cond_ranges (layer design) and the WS freedom (ws_fixed_params, lab_p0, ws_bounds).",
     ], parent_name(): parent}
+    base_depths, _ = mirror_truth_info(base_raw.get("ground_truth_dir"))
     for dname, depths0 in designs.items():
+        own_is_base = same_depths(base_depths, depths0)
+        if truth in ("own", "both") and not own_is_base:
+            cfg.update(own_children(dname, depths0, ks, (own_mirrors or {})[dname], base_p0, cond_hi, out_dir))
+            if truth == "own":
+                continue
         for k in ks:
             cov = horizon_coverage(depths0, tdr_depths)
             cfg[scenario_name(dname, k)] = {
@@ -180,16 +310,26 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--designs", nargs="+", help=f"designs to run (default: all of {list(DESIGNS)})")
-    ap.add_argument("--design", action="append", default=[], metavar="NAME=d1,d2",
-                    help="add or override a layer design (interface depths in m)")
-    ap.add_argument("--free-k", nargs="+", type=int, default=None,
-                    help="numbers of free WS parameters (0-4, order sigma_s, m, sigma_w, a); "
-                         "default 1 2 3 4, or 1 4 (extremes only) with --fast")
-    ap.add_argument("--tdr-depths", nargs="+", type=float, default=list(TDR_DEPTHS),
-                    help="TDR sensor depths [m] used for the coverage report")
+    g = ap.add_argument_group("this study: layers x Waxman-Smits freedom")
+    g.add_argument("--designs", nargs="+", metavar="NAME",
+                   help="layer designs to run (default: all). Built in: "
+                        + "; ".join(f"{n} = interfaces at {d} m" for n, d in DESIGNS.items()))
+    g.add_argument("--design", action="append", default=[], metavar="NAME=d1,d2",
+                   help="add or override a design: interface depths in m, increasing "
+                        "(e.g. L3b=0.2,0.5 gives 3 layers); then select it with --designs")
+    g.add_argument("--n-free", "--free-k", dest="free_k", nargs="+", type=int, default=None, metavar="N",
+                   help="n_free = numbers of FREE WS parameters to calibrate (NOT the Step 5 stack depth K_stack), 0-4, freed in the order "
+                        "sigma_s, m, sigma_w, a (the rest stay at lab_p0). 0 = nothing calibrated (the floor). "
+                        "Default: 0 1 2 3 4, or 0 1 4 with --fast")
+    g.add_argument("--tdr-depths", nargs="+", type=float, default=list(TDR_DEPTHS), metavar="Z",
+                   help="TDR sensor depths [m] used for the 'horizon without a sensor' report "
+                        "(default: %(default)s, the SoilNet 15 and 30 cm)")
+    g.add_argument("--truth", choices=("base", "own", "both"), default="base",
+                   help="synthetic mirror only: score each design against the --mirror truth (base, default), "
+                        "against a mirror generated with the design's own layering (own, found automatically), "
+                        "or both")
     hc.add_common_args(ap, default_out_dir=OUT_DIR)
-    args = ap.parse_args(argv)
+    args = hc.parse_args(ap, argv)
 
     designs = dict(DESIGNS)
     for text in args.design:
@@ -205,17 +345,48 @@ def main(argv: list[str] | None = None) -> int:
         base_raw = hc.resolve_base(args.config, args.base)
     except KeyError as exc:
         ap.error(str(exc))
-    ks = args.free_k or ([1, 4] if args.fast else [1, 2, 3, 4])
-    cfg = build_study_config(base_raw, designs, ks, tuple(args.tdr_depths), args.fast, args.out_dir)
+    ks = args.free_k or ([0, 1, 4] if args.fast else [0, 1, 2, 3, 4])      # K = 0: nothing calibrated (floor)
+
+    own_mirrors: dict[str, str] = {}
+    own_plan: list[str] = []
+    base_tag = hc.mirror_tag(args.base)
+    if args.truth != "base":
+        if args.data != "synthetic":
+            ap.error("--truth own / both needs a synthetic mirror (--mirror TAG)")
+        base_depths, settings = mirror_truth_info(base_raw.get("ground_truth_dir"))
+        missing = []
+        for dname, d in designs.items():
+            if same_depths(base_depths, d):
+                own_plan.append(f"  {dname:4s} own truth = the base mirror '{base_tag or args.base}' (same layering)")
+                continue
+            tag = find_own_mirror(d, settings)
+            if tag is None:
+                missing.append((dname, d))
+            else:
+                own_mirrors[dname] = tag
+                own_plan.append(f"  {dname:4s} own truth = mirror '{tag}'")
+        if missing:
+            print(f"!!! no mirror with the layering of {[m[0] for m in missing]} and the truth settings of "
+                  f"'{base_tag or args.base}' under {hc.SYNTHETIC_ROOT}/. Make them first:")
+            for dname, d in missing:
+                print(f"  {generate_command(d, settings)}")
+            return 2
+    cfg = build_study_config(base_raw, designs, ks, tuple(args.tdr_depths), args.fast, args.out_dir,
+                             truth=args.truth, own_mirrors=own_mirrors)
 
     names = [n for n in cfg if n.startswith("real_study_") and n != parent_name()]
     info = {}
     for n in names:
         design, k = n[len("real_study_"):].rsplit("_free", 1)
-        info[n] = {"design": design, "k_free": k}
+        own = design.endswith("_own")
+        design = design[:-len("_own")] if own else design
+        info[n] = {"design": design, "k_free": k,
+                   "truth": f"own:{own_mirrors[design]}" if own else f"base:{base_tag or args.base}"}
     plan = [f"TDR depths: {args.tdr_depths} m"] + [
         f"  {dname:4s} depths0={d}:  {coverage_text(d, tuple(args.tdr_depths))}"
         for dname, d in designs.items()]
+    if own_plan:
+        plan += [f"truth: {args.truth}"] + own_plan
     return hc.execute(tag=TAG, cfg=cfg, names=names, args=args, extra=extra,
                       plan_lines=plan, row_info=info, extra_columns=SUMMARY_COLUMNS)
 

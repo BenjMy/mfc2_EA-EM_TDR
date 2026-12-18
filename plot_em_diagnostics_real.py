@@ -64,6 +64,7 @@ from typing import Sequence
 
 import numpy as np
 import pandas as pd
+from scipy.spatial import cKDTree
 
 import matplotlib
 matplotlib.use("Agg")
@@ -153,6 +154,10 @@ def _parse_raw_csv(path: str) -> pd.DataFrame:
             f"(found: {sorted(available)})"
         )
 
+    import em_instruments
+    for c in df.columns:      # EMagPy-named coil columns (multi-coil mirrors, ECa in mS/m) pass through
+        if em_instruments.is_coil_column(c) and c not in rename:
+            rename[c] = c
     keep = list(rename.keys())
     out_df = df[keep].rename(columns=rename).reset_index(drop=True)
 
@@ -182,7 +187,17 @@ def _parse_raw_csv(path: str) -> pd.DataFrame:
 
 def _freq_cols_in(df: pd.DataFrame) -> list[str]:
     """Return ordered list of frequency columns present in df."""
-    return [c for c in _COLUMN_VARIANTS if c.startswith("HCP") and c in df.columns]
+    return _coil_cols([df])
+
+
+def _coil_cols(dfs: list[pd.DataFrame]) -> list[str]:
+    """Coil columns present in every df: the GEM-2 Q channels in table order, else EMagPy-named coil columns
+    (multi-coil instruments such as the CMD Mini-Explorer 6L) in file order."""
+    import em_instruments
+    gem2 = [c for c in _COLUMN_VARIANTS if c.startswith("HCP") and all(c in d.columns for d in dfs)]
+    if gem2:
+        return gem2
+    return [c for c in dfs[0].columns if em_instruments.is_coil_column(c) and all(c in d.columns for d in dfs)]
 
 
 def _robust_clim(vals: np.ndarray) -> tuple[float, float]:
@@ -201,6 +216,8 @@ def _unit_label(dfs: list[pd.DataFrame], freq_cols: list[str],
     Return the display unit string.  When em_unit is 'auto' (shouldn't happen
     in normal pipeline use, but defensive), infer from data magnitude.
     """
+    if freq_cols and not any(c.endswith(("_quad", "_inph")) for c in freq_cols):
+        return "mS/m"                     # ECa columns (multi-coil mirrors), no unit conversion
     if em_unit in ("ppm", "ppt"):
         return em_unit.upper()
     # Fallback: infer from median absolute value
@@ -246,18 +263,28 @@ def _match_epochs_to_reference(
         xy = df[["x", "y"]].to_numpy(float)
         vals = df[freq_cols].to_numpy(float)
 
-        # Brute-force nearest neighbour (point counts here are small —
-        # tens to low hundreds — so an O(n_ref * n_epoch) distance matrix
-        # is cheap and avoids adding a scipy dependency just for this).
-        d2 = ((ref_xy[:, None, :] - xy[None, :, :]) ** 2).sum(axis=2)
-        nearest = d2.argmin(axis=1)
-        nearest_dist = np.sqrt(d2[np.arange(len(ref_xy)), nearest])
+        # KD-tree nearest neighbour. (A dense n_ref x n_epoch distance matrix was used before: fine for
+        # tens of points, but 106 342 EM points need 169 GiB.)  Points farther than the tolerance get
+        # index len(xy) from the tree; they are masked below.
+        dist, nearest = cKDTree(xy).query(ref_xy, k=1, distance_upper_bound=tolerance_m)
+        missing = ~np.isfinite(dist)
+        nearest = np.where(missing, 0, nearest)
+        nearest_dist = np.where(missing, np.inf, dist)
 
         epoch_vals = vals[nearest]
         epoch_vals[nearest_dist > tolerance_m] = np.nan
         matched.append(epoch_vals)
 
     return x_ref, y_ref, matched
+
+
+def _probe_xy(probe_table: pd.DataFrame | None):
+    """Absolute (n, 2) TDR positions of a probe table, or None; (0, 0) placeholders are dropped."""
+    if probe_table is None or probe_table.empty or not {"utm_x", "utm_y"} <= set(probe_table.columns):
+        return None
+    xy = probe_table[["utm_x", "utm_y"]].to_numpy(float)
+    xy = xy[np.isfinite(xy).all(axis=1) & ((xy[:, 0] != 0.0) | (xy[:, 1] != 0.0))]
+    return xy if len(xy) else None
 
 
 def _overlay_probes(ax: plt.Axes, probe_table: pd.DataFrame | None) -> None:
@@ -421,48 +448,19 @@ def _plot_eca_epoch(
     longer trims to ``min_pts``. Every point the logger recorded that day
     is plotted.
     """
-    n_freqs = len(freq_cols)
+    import unified_maps as um                  # one figure style for every map (see unified_maps.py)
     x = df_full["x"].to_numpy(float)
     y = df_full["y"].to_numpy(float)
-
-    fig, axes = plt.subplots(
-        1, n_freqs,
-        figsize=(4.2 * n_freqs, 4.5),
-        squeeze=False,
-    )
-
-    for fi, col in enumerate(freq_cols):
-        ax   = axes[0][fi]
+    channels = []
+    for col in freq_cols:
         vals = df_full[col].to_numpy(float)
         vlo, vhi = _robust_clim(vals)
-
-        sc = ax.scatter(x, y, c=vals, cmap=_CMAP_ECA, s=4,
-                        vmin=vlo, vmax=vhi, rasterized=True)
-        plt.colorbar(sc, ax=ax, label=f"ECa [{unit_lbl}]",
-                     fraction=0.046, pad=0.04)
-
-        _overlay_probes(ax, probe_table)
-
-        ax.set_title(_FREQ_LABELS.get(col, col), fontsize=9)
-        ax.set_xlabel("X / Easting", fontsize=8)
-        ax.set_ylabel("Y / Northing", fontsize=8)
-        ax.tick_params(labelsize=7)
-        ax.set_aspect("equal", "datalim")
-
-        if fi == n_freqs - 1 and probe_table is not None and not probe_table.empty:
-            ax.legend(fontsize=7, loc="upper right")
-
+        channels.append(dict(title=f"ECa {_FREQ_LABELS.get(col, col)}", vals=vals, cmap=_CMAP_ECA, vmin=vlo, vmax=vhi,
+                             label=f"ECa [{unit_lbl}]"))
     stem = Path(name).stem
-    fig.suptitle(
-        f"ECa plan-view — Epoch {epoch_idx + 1}  |  {name}\n"
-        f"({len(df_full)} pts, full raw footprint — no trim,  unit: {unit_lbl})",
-        fontsize=10,
-    )
-    plt.tight_layout(rect=[0, 0, 1, 0.93])
-
     out_path = os.path.join(out_dir, f"eca_map_epoch_{epoch_idx + 1:02d}_{stem}.png")
-    fig.savefig(out_path, dpi=_DPI, bbox_inches="tight")
-    plt.close(fig)
+    um.draw_channels(x, y, channels, f"measured ECa, epoch {epoch_idx + 1}  |  {name}  |  {len(df_full)} points "
+                     f"(full raw footprint, unit: {unit_lbl})", out_path, stations=_probe_xy(probe_table))
     print(f"[DIAG] Saved → {out_path}")
     return out_path
 
@@ -516,7 +514,7 @@ def _plot_eca_emagpy_show(
 
         n_before = len(k.surveys[0].df)
         try:
-            k.filterRepeated(index=0)
+            k.filterRepeated(tolerance=0.2)
         except Exception as exc:
             print(f"[DIAG][WARN] filterRepeated() failed for '{name}': {exc}")
         n_after = len(k.surveys[0].df)
@@ -594,56 +592,22 @@ def _plot_eca_temporal_median(
     No epoch's raw points are dropped from Figures 1/2/4 because of this —
     the matching/NaN-fill happens only inside this function, on a copy.
     """
-    n_freqs = len(freq_cols)
+    import unified_maps as um                  # one figure style for every map (see unified_maps.py)
     x_ref, y_ref, matched = _match_epochs_to_reference(
         raw_dfs, freq_cols, tolerance_m=match_tolerance_m
     )
-
-    fig, axes = plt.subplots(
-        1, n_freqs,
-        figsize=(4.5 * n_freqs, 4.5),
-        squeeze=False,
-    )
-
+    channels = []
     for fi, col in enumerate(freq_cols):
-        stack = np.stack(
-            [epoch_vals[:, fi] for epoch_vals in matched], axis=0
-        )  # shape (n_epochs, n_ref_pts), NaN where unmatched
+        stack = np.stack([epoch_vals[:, fi] for epoch_vals in matched], axis=0)  # (n_epochs, n_ref_pts)
         med_vals = np.nanmedian(stack, axis=0)
-        n_covered = int(np.isfinite(med_vals).sum())
-
-        ax   = axes[0][fi]
         vlo, vhi = _robust_clim(med_vals)
-
-        sc = ax.scatter(x_ref, y_ref, c=med_vals, cmap=_CMAP_MEDIAN, s=4,
-                        vmin=vlo, vmax=vhi, rasterized=True)
-        plt.colorbar(sc, ax=ax, label=f"Median ECa [{unit_lbl}]",
-                     fraction=0.046, pad=0.04)
-
-        _overlay_probes(ax, probe_table)
-
-        ax.set_title(
-            f"{_FREQ_LABELS.get(col, col)}  ({n_covered}/{len(x_ref)} pts w/ data)",
-            fontsize=9,
-        )
-        ax.set_xlabel("X / Easting", fontsize=8)
-        ax.set_ylabel("Y / Northing", fontsize=8)
-        ax.tick_params(labelsize=7)
-        ax.set_aspect("equal", "datalim")
-
-    if probe_table is not None and not probe_table.empty:
-        axes[0][-1].legend(fontsize=7, loc="upper right")
-
-    fig.suptitle(
-        f"Temporal-median ECa — {n_epochs} epochs  |  {len(x_ref)} reference pts "
-        f"(densest epoch's own grid, ±{match_tolerance_m} m match)  [unit: {unit_lbl}]",
-        fontsize=11,
-    )
-    plt.tight_layout(rect=[0, 0, 1, 0.93])
-
+        channels.append(dict(title=f"median ECa {_FREQ_LABELS.get(col, col)}  "
+                                   f"({int(np.isfinite(med_vals).sum())}/{len(x_ref)} pts)",
+                             vals=med_vals, cmap=_CMAP_MEDIAN, vmin=vlo, vmax=vhi, label=f"median ECa [{unit_lbl}]"))
     out_path = os.path.join(out_dir, "eca_map_temporal_median.png")
-    fig.savefig(out_path, dpi=_DPI, bbox_inches="tight")
-    plt.close(fig)
+    um.draw_channels(x_ref, y_ref, channels, f"temporal-median ECa, {n_epochs} epochs  |  {len(x_ref)} reference pts "
+                     f"(densest epoch's grid, ±{match_tolerance_m} m match)  [unit: {unit_lbl}]", out_path,
+                     stations=_probe_xy(probe_table))
     print(f"[DIAG] Saved → {out_path}")
     return out_path
 
@@ -717,10 +681,7 @@ def plot_real_em_diagnostics(
     # ------------------------------------------------------------------
     # Determine common frequency columns (intersection across all epochs)
     # ------------------------------------------------------------------
-    freq_cols = [
-        c for c in _COLUMN_VARIANTS
-        if c.startswith("HCP") and all(c in df.columns for df in raw_dfs)
-    ]
+    freq_cols = _coil_cols(raw_dfs)
     unit_lbl = _unit_label(raw_dfs, freq_cols, em_unit)
 
     print(f"[DIAG] Common frequency columns : {[_FREQ_LABELS.get(c, c) for c in freq_cols]}")
@@ -763,12 +724,8 @@ def plot_real_em_diagnostics(
     # ------------------------------------------------------------------
     # Figure 4 — emagpy-native ECa 2D maps (show() + filterRepeated())
     # ------------------------------------------------------------------
-    try:
-        saved.extend(
-            _plot_eca_emagpy_show(raw_em_files, names, probe_table, diag_dir, em_unit)
-        )
-    except Exception as exc:
-        print(f"[DIAG][WARN] emagpy show() ECa maps failed: {exc}")
+    # (the emagpy-native show() maps, eca_map_emagpy_epoch_*.png, are no longer drawn: they repeat the
+    #  per-epoch maps above in another style)
 
     # ------------------------------------------------------------------
     # Figure 3 — Temporal-median ECa

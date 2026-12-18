@@ -103,8 +103,11 @@ def _model_slice(arr, t: int):
 
 
 def resolve_run_dirs(ids, log_file):
-    log = pd.read_csv(log_file)
-    base = os.path.dirname(os.path.dirname(os.path.abspath(log_file)))  # repo root
+    files = [log_file] if isinstance(log_file, str) else [f for f in log_file if os.path.isfile(f)]
+    if not files:
+        raise SystemExit(f"run log not found: {log_file}")
+    log = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
+    base = os.path.dirname(os.path.dirname(os.path.abspath(files[0])))  # repo root
     out = []
     for i in ids:
         hit = log[log["run_id"] == i]
@@ -263,7 +266,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ids", nargs="+", help="run_id(s) from the run log")
     ap.add_argument("--run-dirs", nargs="+", help="pipeline output dirs (alternative to --ids)")
-    ap.add_argument("--log-file", default=OUTPUT_ROOT + "/run_log.csv")
+    ap.add_argument("--log-file", nargs="+",
+                    default=[OUTPUT_ROOT + "/run_log.csv", OUTPUT_ROOT + "/run_log_synthetic.csv"],
+                    help="run log(s) to look the --ids up in (default: run_log.csv and run_log_synthetic.csv)")
     ap.add_argument("--labels", nargs="+")
     ap.add_argument("--realization", type=int, default=0)
     ap.add_argument("--time-index", type=int, default=-1)

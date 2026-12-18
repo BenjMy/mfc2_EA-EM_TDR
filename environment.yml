@@ -7,8 +7,12 @@ dependencies:
   - scipy
   - pandas
   - matplotlib
+  - cmcrameri
   - tqdm
   - pytest
+  - xarray
+  - netcdf4
   - pip
   - pip:
       - emagpy
+      - openpyxl
