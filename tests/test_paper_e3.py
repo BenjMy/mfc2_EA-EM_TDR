@@ -1,0 +1,99 @@
+"""Tests of paper_e3_topsoil_pin.py: seeded scenarios resolve, and the per-layer scorer is right."""
+import json
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import paper_e3_topsoil_pin as e3  # noqa: E402
+import scenario_loader as sl  # noqa: E402
+
+
+def test_config_scenarios_resolve(tmp_path):
+    cfg = e3.write_config(["uniform", "hetero"], [21, 22], 2, str(tmp_path / "e3.json"))
+    raw = json.load(open(cfg))
+    for truth in ("uniform", "hetero"):
+        for seed in (21, 22):
+            n = e3.scenario_names(truth, seed, 2)
+            free = sl.load_scenario(n["free"], cfg)
+            full = sl.load_scenario(n["full"], cfg)
+            pin = sl.load_scenario(n["pin_truth"], cfg)
+            assert free.ws_xy_seed == seed and full.ws_xy_seed == seed
+            assert pin.pin_layers == [True, False, False, False] and pin.pin_source == "truth"
+            assert free.swc_depths == [0.2] and full.swc_depths != [0.2]   # full: None = every horizon
+            assert len({free.output_dir, full.output_dir, pin.output_dir}) == 3
+            assert n["pin_tdr"] not in raw          # made by run_pinned_tdr, not here
+
+
+def test_score_run(tmp_path):
+    om = tmp_path / "output_model"
+    om.mkdir()
+    rng = np.random.default_rng(0)
+    ec_t = rng.uniform(10, 50, (1, 2, 6, 4))
+    th_t = rng.uniform(0.1, 0.4, (1, 2, 6, 4))
+    ec_p = ec_t[0].copy(); ec_p[..., 1] += 3.0
+    th_p = th_t[0].copy(); th_p[..., 2] -= 0.02
+    for n, a in (("synthetic_time_lapse_ec", ec_t), ("synthetic_time_lapse_theta", th_t),
+                 ("ec_optimal", ec_p), ("theta_calc", th_p)):
+        np.save(om / f"{n}.npy", a)
+    rows = {r["layer"]: r for r in e3.score_run(str(tmp_path))}
+    assert np.isclose(rows[1]["ec_rmse"], 3.0) and np.isclose(rows[1]["ec_bias"], 3.0)
+    assert np.isclose(rows[0]["ec_rmse"], 0.0)
+    assert np.isclose(rows[2]["theta_rmse"], 2.0) and np.isclose(rows[2]["theta_bias"], -2.0)
+
+
+def test_pin_field_matrix_nearest():
+    import run_pipeline
+    pf = {"xy": np.array([[0.0, 0.0], [10.0, 0.0]]), "ec": np.array([[5.0, 50.0], [7.0, 70.0]]), "layers": [0]}
+    m = run_pipeline.pin_field_matrix([1.0, 9.0, 4.0], [0.0, 0.0, 0.0], [20.0, 30.0], pf)
+    assert np.allclose(m[:, 0], [5.0, 7.0, 5.0]) and np.allclose(m[:, 1], 30.0)
+
+
+def test_build_pin_file_grid(tmp_path):
+    import run_pinned_tdr
+    om = tmp_path / "output_model"
+    om.mkdir()
+    np.savez(om / "reference_grid.npz", x=np.array([0.0, 10.0, 20.0, 0.0]), y=np.array([0.0, 0.0, 0.0, 10.0]))
+    params = np.array([[0.5, 3.0, 500.0, 100.0], [0.5, 3.0, 500.0, 100.0]])
+    np.save(om / "ws_params.npy", params)
+    np.save(om / "tdr_train_theta.npy", np.array([0.2, 0.3, 0.25]))
+    np.save(om / "tdr_train_positions.npy", np.array([0, 2, 3]))
+    np.save(om / "tdr_train_times.npy", np.array([0, 0, 0]))
+    np.save(om / "tdr_train_layers.npy", np.array([0, 0, 0]))
+    np.save(om / "ec_optimal.npy", np.zeros((2, 4, 2)))
+    path = run_pinned_tdr.build_pin_file(str(om), horizon=0)
+    z = np.load(path)
+    assert path.endswith(".npz") and z["ec"].shape == (2, 4, 2) and z["xy"].shape == (4, 2)
+    expect = (500 + 100) * 0.2 ** 3 / 0.5
+    assert np.isclose(z["ec"][0, 0, 0], expect) and np.isnan(z["ec"][0, 0, 1])
+    assert np.allclose(z["ec"][1, :, 0], z["ec"][0, :, 0])     # epoch without TDR takes the nearest epoch
+
+
+def test_tdr_keep_depths_validated(tmp_path):
+    cfg = tmp_path / "c.json"
+    base = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                       "ensemble_scenarios.json")))
+    base["x_bad"] = {"extends": "1d_surface_tdr", "tdr_keep_depths": "0.15"}
+    base["x_ok"] = {"extends": "1d_surface_tdr", "tdr_keep_depths": [0.15]}
+    json.dump(base, open(cfg, "w"))
+    assert sl.load_scenario("x_ok", str(cfg)).tdr_keep_depths == [0.15]
+    import pytest
+    with pytest.raises(ValueError):
+        sl.load_scenario("x_bad", str(cfg))
+
+
+def test_1d_arms_fix_depths(tmp_path):
+    cfg = e3.write_config(["hetero"], [21], 2, str(tmp_path / "e3.json"))
+    n = e3.scenario_names("hetero", 21, 2)
+    for arm in ("free", "full", "pin_truth"):
+        assert sl.load_scenario(n[arm], cfg).fixed_depths is True
+
+
+def test_instrument_setup_tags():
+    assert e3.instrument_setup("gem2", None, None) == {"args": [], "suffix": ""}
+    s = e3.instrument_setup("cmd6l", "both", 0.1)
+    assert s["args"] == ["--instrument", "cmd6l", "--orientation", "both", "--height", "0.1"]
+    assert s["suffix"] == "_6lHVh0p1"
+    assert e3.instrument_setup("cmd6l", None, None)["suffix"] == "_6lH"

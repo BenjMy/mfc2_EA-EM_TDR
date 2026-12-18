@@ -134,3 +134,21 @@ def build_theta_truth(gt_dir: str, em_fnames, x, y, depths0, log=print) -> np.nd
     finally:
         gen.configure_layers(keep_depths)
         gen.configure_smc_anomaly(keep_smc[0], time_mod=keep_smc[1], sigma_m=keep_smc[2])
+
+
+def ec_true_fields(gt_dir: str, em_fnames, depths0) -> list[dict]:
+    """Per survey file (pipeline order): {"xy": (n, 2), "ec": (n, n_layers)} from the saved
+    ``*_ec_true.npy`` (the EC that generated the mirror data), thickness-averaged onto ``depths0``.
+    Used to pin a layer to its true EC in the E3 oracle arm."""
+    fnames = [em_fnames] if isinstance(em_fnames, (str, os.PathLike)) else list(em_fnames)
+    out = []
+    for fn in fnames:
+        idx = epoch_index_from_fname(fn)
+        hits = [f for f in os.listdir(gt_dir) if re.match(rf"em_epoch{idx}_\d{{4}}-\d{{2}}-\d{{2}}_xy\.npy$", f)]
+        if idx is None or not hits:
+            raise ValueError(f"survey file {os.path.basename(str(fn))!r} has no epoch in {gt_dir}")
+        stem = os.path.join(gt_dir, hits[0][: -len("_xy.npy")])
+        ec = np.load(stem + "_ec_true.npy")
+        ec = resample_layers(ec, np.load(stem + "_depths.npy"), depths0)
+        out.append({"xy": np.load(stem + "_xy.npy"), "ec": ec})
+    return out

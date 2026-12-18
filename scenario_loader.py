@@ -389,6 +389,11 @@ class ScenarioConfig:
     pin_ec_file: str | None = None
     """Path of the .npy read when ``pin_source == 'file'`` (mS/m)."""
 
+    tdr_keep_depths: list | None = None
+    """Real-data branch only (incl. synthetic mirrors): keep only the TDR observations at these nominal
+    depths [m] (e.g. [0.15] = shallow sensors only); None (default) = every depth. Used by the paper's
+    E3 mirror test (surface-only arm). Horizons left without TDR need ``allow_uncovered_horizons``."""
+
     start_eca_factors: list | None = None
     """Optional Step-1 starting models as multiples of each survey's median ECa,
     e.g. [0.5, 2.0] = two homogeneous start models per survey at 0.5x and 2x its
@@ -1428,6 +1433,12 @@ def _validate(name: str, raw: dict) -> None:
             f"got {ws_xy_correlation_m!r}."
         )
 
+    tkd = raw.get("tdr_keep_depths", None)
+    if tkd is not None and (not isinstance(tkd, list) or not tkd
+                            or not all(isinstance(v, (int, float)) and v > 0 for v in tkd)):
+        raise ValueError(f"Scenario '{name}': tdr_keep_depths must be a non-empty list of "
+                         f"positive depths [m], got {tkd!r}.")
+
     sef = raw.get("start_eca_factors", None)
     if sef is not None and (not isinstance(sef, list) or not sef
                             or not all(isinstance(v, (int, float)) and v > 0 for v in sef)):
@@ -1675,6 +1686,8 @@ def load_scenario(
         ),
         # Ensemble spread
         alpha_range_log   = alpha_range_log,
+        tdr_keep_depths   = ([float(v) for v in raw["tdr_keep_depths"]]
+                             if raw.get("tdr_keep_depths") is not None else None),
         start_eca_factors = ([float(v) for v in raw["start_eca_factors"]]
                              if raw.get("start_eca_factors") is not None else None),
         # 2-D grid
