@@ -287,10 +287,12 @@ def test_step5_pooled_and_unknown_spatial_choice():
 
 
 def test_renamed_choices_and_old_aliases(capsys):
-    assert wss.SPATIAL_CHOICES == ("global", "localized")            # selectable on the command line
-    assert wss.STATION_METHODS == ("voronoi", "idw")                  # comparison only (RD0.1)
-    assert wss.ALL_METHODS == ("global", "localized", "voronoi", "idw")
-    assert wss.SIMPLICITY_ORDER == ("global", "voronoi", "idw", "localized")
+    assert wss.SPATIAL_CHOICES == ("global", "localized")            # kernel family
+    assert wss.STATION_METHODS == ("voronoi", "idw", "gp")
+    assert wss.CLI_CHOICES == ("global", "localized", "gp")           # voronoi / idw: comparison only (RD0.1)
+    assert wss.ALL_METHODS == ("global", "localized", "voronoi", "idw", "gp")
+    assert wss.SIMPLICITY_ORDER == ("global", "voronoi", "idw", "gp", "localized")
+    assert wss.normalize_spatial("station-gp") == "gp"
     assert wss.normalize_spatial("pooled") == "global" and wss.normalize_spatial("kernel") == "localized"
     assert "renamed" in capsys.readouterr().out
     assert wss.normalize_spatial("idw") == "idw" and wss.normalize_spatial(None) is None
@@ -322,9 +324,43 @@ def test_station_methods_are_not_cli_choices():
             ap.parse_args(["--ws-spatial", name])
 
 
-def test_run_pipeline_cli_has_no_station_options():
+def test_run_pipeline_cli_offers_gp_but_not_voronoi_idw():
     import re
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run_pipeline.py")).read()
-    assert "--ws-spatial-power" not in src and "--ws-spatial-shrinkage" not in src
+    assert "--ws-spatial-power" not in src and "--ws-spatial-shrinkage" in src
     sh = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run_one_scenario.sh")).read()
-    assert "(global|localized)" in sh and "voronoi|idw" not in sh
+    assert "(global|localized|gp)" in sh and "voronoi|idw" not in sh
+
+
+# ======================================================================== G: station GP
+def test_gp_spread_keeps_a_well_constrained_outlier_and_smooths_noise():
+    rng = np.random.default_rng(0)
+    sx, sy = np.meshgrid(np.arange(5) * 40.0, np.arange(4) * 40.0)
+    sx, sy = sx.ravel(), sy.ravel()
+    truth = np.full(sx.size, 100.0)
+    truth[7] = 250.0                                         # one station on a lens
+    noisy_sd = np.full(sx.size, 20.0)
+    noisy_sd[7] = 10.0                                       # ... that is well constrained
+    vals = truth + rng.normal(0.0, 1.0, sx.size) * noisy_sd
+    g = wss.gp_spread(vals, noisy_sd, sx, sy, sx, sy, prior_mean=100.0)
+    assert g.mean[7] > 150.0                                 # the lens station survives (shrunk, not erased)
+    bg = np.arange(sx.size) != 7
+    assert np.std(g.mean[bg]) < np.std(vals[bg])             # the noise is smoothed
+    assert np.all(g.sd >= 0.0) and g.ell > 0
+
+
+def test_gp_spread_all_equal_stays_flat():
+    sx, sy = np.arange(6) * 30.0, np.zeros(6)
+    g = wss.gp_spread(np.full(6, 100.0), np.full(6, 20.0), sx, sy, np.linspace(0, 150, 11), np.zeros(11), 100.0)
+    assert np.allclose(g.mean, 100.0)
+
+
+def test_fit_stations_reports_sigma_s_sd_and_gp_mapping():
+    _, obs = _obs()
+    pooled = np.array([[A, M, SW, 50.0]])
+    sf = wss.fit_stations(obs, pooled, shrinkage=0.0)
+    assert sf.sigma_s_sd is not None and sf.sigma_s_sd.shape == sf.valid.shape
+    assert np.all(np.isfinite(sf.sigma_s_sd[sf.valid])) and np.all(sf.sigma_s_sd[sf.valid] >= 0)
+    out = {}
+    params, fb = wss.spread_station_params(sf, obs.x, obs.y, "gp", pooled, gp_out=out)
+    assert params.shape == (4, 1, len(obs.x)) and 0 in out and not fb.any()

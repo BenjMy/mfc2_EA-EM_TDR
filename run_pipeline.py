@@ -1632,7 +1632,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
          ws_map_calibration: str | None = None,
          ws_spatial: str | None = None,
          ws_spatial_power: float = 2.0,
-         ws_spatial_shrinkage: float = 1.0,
+         ws_spatial_shrinkage: float | None = None,
          k_selection: str | None = None,
          mcmc_rep: int | None = None,
          layer0_prior: str | None = None,
@@ -1809,8 +1809,10 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
     ws_spatial : {"global", "localized"} or None, optional (old names "pooled" / "kernel" accepted)
         Calibration unit of the maps (supersedes ``ws_map_calibration`` when set). ``voronoi`` / ``idw``
         (``sigma_s`` fitted per station and spread over the field, ``ws_spatial.py``) are accepted here
-        as a comparison diagnostic only, not on the command line. ``ws_spatial_power`` is the IDW
-        exponent, ``ws_spatial_shrinkage`` the prior weight of a station fit (1 = pooled fit's).
+        as a comparison diagnostic only, not on the command line. ``gp`` (alias ``station-gp``) spreads
+        the per-station ``sigma_s`` by a Gaussian process (``ws_spatial.gp_spread``) and is selectable.
+        ``ws_spatial_power`` is the IDW exponent, ``ws_spatial_shrinkage`` the prior weight of a station
+        fit (1 = pooled fit's; None = ``ws_spatial.GP_DEFAULT_SHRINKAGE`` under ``gp``, else 1).
     ws_map_calibration : {"localized", "global"} or None, optional
         Waxman-Smits calibration used to convert the optimal EC model to the
         water-content maps. ``None`` (default) = ``"localized"``: the
@@ -5859,11 +5861,17 @@ if __name__ == "__main__":
              "ranking (Steps 2-3) stays global.",
     )
     parser.add_argument(
-        "--ws-spatial", type=wss.normalize_spatial, choices=list(wss.SPATIAL_CHOICES), default=None,
+        "--ws-spatial", type=wss.normalize_spatial, choices=list(wss.CLI_CHOICES), default=None,
         help="Calibration unit behind the water-content maps; supersedes --ws-map-calibration. "
              "'global' = one parameter set per horizon; 'localized' = Gaspari-Cohn localized "
-             "(needs a bandwidth). Per-station variants (voronoi / idw) are a comparison "
-             "diagnostic only, not selectable here (see ws_spatial.py).",
+             "(needs a bandwidth); 'gp' (alias 'station-gp') = sigma_s fitted at every station "
+             "and spread by a Gaussian process with a per-station nugget (ws_spatial.gp_spread). "
+             "voronoi / idw are a comparison diagnostic only, not selectable here.",
+    )
+    parser.add_argument(
+        "--ws-spatial-shrinkage", type=float, default=None, metavar="W",
+        help="Prior weight of a per-station WS fit towards the pooled fit (1 = the pooled fit's own "
+             "regularisation). Default: %g under --ws-spatial gp, 1 otherwise." % wss.GP_DEFAULT_SHRINKAGE,
     )
     parser.add_argument(
         "--ws-map-calibration", choices=list(lmap.MAP_CALIBRATION_CHOICES), default=None,
@@ -6096,6 +6104,7 @@ if __name__ == "__main__":
              ws_localized_bandwidth_sweep=args.ws_localized_bandwidth_sweep,
              ws_map_calibration=args.ws_map_calibration,
              ws_spatial=args.ws_spatial,
+             ws_spatial_shrinkage=args.ws_spatial_shrinkage,
              k_selection=args.k_selection,
              mcmc_rep=args.mcmc_rep,
              layer0_prior=args.layer0_prior,
