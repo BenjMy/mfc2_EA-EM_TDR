@@ -105,7 +105,7 @@ def run_step5_localized_mapping(reporter, *, selected_output, averaged_models, r
                                 fixed_params, theta_obs_std, ws_bounds,
                                 ws_spatial=None, sensor_ids=None, output_dir=None,
                                 spatial_free=("sigma_s",), spatial_power=2.0,
-                                spatial_shrinkage=1.0):
+                                spatial_shrinkage=None):
     """Switch ``selected_output.theta_calc`` to the localized-WS map (see localized_mapping.py).
 
     K and its RMSE come from the global Step 4/5 selection and are not touched. Only the
@@ -120,6 +120,9 @@ def run_step5_localized_mapping(reporter, *, selected_output, averaged_models, r
     ``localized`` = Gaspari-Cohn per EM point. ``voronoi`` / ``idw`` (``sigma_s`` fitted per station and
     spread over the field, :func:`ws_spatial.build_station_mapping`; same container, so Steps 5b / 6
     need no change) are a COMPARISON diagnostic: accepted here for scripts, not offered on the command line.
+    ``gp`` (alias ``station-gp``) spreads the per-station ``sigma_s`` by a Gaussian process with a
+    per-station nugget (:func:`ws_spatial.gp_spread`) and is selectable on the command line.
+    ``spatial_shrinkage`` None = ``ws_spatial.GP_DEFAULT_SHRINKAGE`` under ``gp``, 1 otherwise.
 
     Returns the ``LocalizedMapping`` or None (global maps).
     """
@@ -128,6 +131,8 @@ def run_step5_localized_mapping(reporter, *, selected_output, averaged_models, r
         if ws_spatial not in wss.ALL_METHODS:
             raise ValueError(f"ws_spatial must be one of {wss.ALL_METHODS}, got {ws_spatial!r}")
         if ws_spatial in wss.STATION_METHODS:
+            if spatial_shrinkage is None:
+                spatial_shrinkage = wss.GP_DEFAULT_SHRINKAGE if ws_spatial == "gp" else 1.0
             return _run_station_mapping(
                 reporter, selected_output=selected_output, averaged_models=averaged_models,
                 method=ws_spatial, point_x=point_x, point_y=point_y, sample_positions=sample_positions,
@@ -221,8 +226,31 @@ def _run_station_mapping(reporter, *, selected_output, averaged_models, method, 
     reporter.metric("Step 5 — stations used", str(n_st))
     reporter.metric("Step 5 — per-station fits on a bound", f"{n_bound} of {n_fit}")
     reporter.metric(f"Step 5 — {method} vs global map, mean |dθ|", f"{diff:.5f} m³/m³")
+    for layer, g in sorted((mapping.gp or {}).items()):
+        reporter.log(f"[STEP 5] GP sigma_s, Hz {layer}: length scale {g.ell:.0f} m, sill std {g.sill_sd:.1f} mS/m, "
+                     f"extra nugget std {g.tau_sd:.1f} mS/m; map range {np.min(g.mean):.0f}-{np.max(g.mean):.0f} "
+                     f"mS/m, posterior std {np.min(g.sd):.0f}-{np.max(g.sd):.0f} mS/m.")
+        reporter.metric(f"Step 5 — GP sigma_s Hz {layer} (ell / sill / tau)",
+                        f"{g.ell:.0f} m / {g.sill_sd:.1f} / {g.tau_sd:.1f} mS/m")
+    if sf.sigma_s_sd is not None:
+        for layer in range(sf.params.shape[1]):
+            ok = sf.valid[layer]
+            if ok.any():
+                reporter.log(f"[STEP 5] station sigma_s, Hz {layer}: "
+                             + ", ".join(f"{st}={sf.params[3, layer, i]:.0f}±{sf.sigma_s_sd[layer, i]:.0f}"
+                                         for i, st in enumerate(sf.stations) if ok[i]))
     if output_dir:
         wss.write_ws_by_station_csv(sf, os.path.join(output_dir, "ws_by_station.csv"))
+        if mapping.gp:
+            try:
+                n_l = mapping.params.shape[1]
+                sd = np.full((n_l, mapping.params.shape[2]), np.nan)
+                for layer, g in mapping.gp.items():
+                    sd[layer] = g.sd
+                os.makedirs(os.path.join(output_dir, "output_model"), exist_ok=True)
+                np.save(os.path.join(output_dir, "output_model", "ws_gp_sigma_s_sd.npy"), sd)
+            except Exception as exc:   # noqa: BLE001 -- an extra output must never stop a run
+                reporter.log(f"[STEP 5][WARN] could not save the GP sigma_s std ({type(exc).__name__}: {exc}).")
         try:
             from plots import ws_spatial_plots
             ws_spatial_plots.plot_station_params(

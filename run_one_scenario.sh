@@ -107,6 +107,7 @@ WS_LOCALIZED_BANDWIDTH=""
 WS_LOCALIZED_BANDWIDTH_SWEEP=()
 WS_MAP_CALIBRATION=""
 WS_SPATIAL=""
+WS_SPATIAL_SHRINKAGE=""
 K_SELECTION=""
 MCMC_REP=""
 LAYER0_PRIOR=""
@@ -311,12 +312,15 @@ Inversion options (override the scenario JSON's param_grid / gamma):
                           --ws-localized-bandwidth / scenario value.
                           Overrides 'ws_localized_bandwidth_sweep' in
                           the scenario config.
-      --ws-spatial {global,localized}
+      --ws-spatial {global,localized,gp}
                           Calibration unit of the maps; supersedes --ws-map-calibration.
                           global / localized = the same as --ws-map-calibration (the old
-                          names pooled / kernel are still accepted).
+                          names pooled / kernel are still accepted). gp (alias station-gp) =
+                          sigma_s fitted per station, spread by a Gaussian process.
                           (voronoi / idw per-station variants are a comparison diagnostic only,
                           not selectable; see ws_spatial.py.)
+      --ws-spatial-shrinkage W
+                          Prior weight of a per-station fit (default 0.01 under gp).
       --ws-map-calibration {localized,global}
                           Waxman-Smits calibration behind the water-content
                           MAPS. 'localized' (DEFAULT): every EM point is
@@ -711,9 +715,13 @@ while [[ $# -gt 0 ]]; do
             case "${WS_SPATIAL}" in            # old names (before 2026-11-20)
                 pooled) echo "[WARN] --ws-spatial pooled was renamed global" >&2; WS_SPATIAL=global ;;
                 kernel) echo "[WARN] --ws-spatial kernel was renamed localized" >&2; WS_SPATIAL=localized ;;
+                station-gp|station_gp) WS_SPATIAL=gp ;;
             esac
-            [[ "${WS_SPATIAL}" =~ ^(global|localized)$ ]] \
-                || die "--ws-spatial must be global or localized, got '${WS_SPATIAL}' (voronoi / idw are comparison-only, not selectable)"
+            [[ "${WS_SPATIAL}" =~ ^(global|localized|gp)$ ]] \
+                || die "--ws-spatial must be global, localized or gp, got '${WS_SPATIAL}' (voronoi / idw are comparison-only, not selectable)"
+            shift 2 ;;
+        --ws-spatial-shrinkage)
+            WS_SPATIAL_SHRINKAGE="${2:?'--ws-spatial-shrinkage requires a number'}"
             shift 2 ;;
         --plot-map-vs-truth)
             PLOT_MAP_VS_TRUTH="${2:?'--plot-map-vs-truth requires auto or off'}"
@@ -1115,6 +1123,9 @@ if [[ -n "${WS_MAP_CALIBRATION}" ]]; then
 fi
 if [[ -n "${WS_SPATIAL}" ]]; then
     INVERSION_OVERRIDE_ARGS+=(--ws-spatial "${WS_SPATIAL}")
+fi
+if [[ -n "${WS_SPATIAL_SHRINKAGE:-}" ]]; then
+    INVERSION_OVERRIDE_ARGS+=(--ws-spatial-shrinkage "${WS_SPATIAL_SHRINKAGE}")
 fi
 if [[ -n "${PLOT_MAP_VS_TRUTH}" ]]; then
     INVERSION_OVERRIDE_ARGS+=(--plot-map-vs-truth "${PLOT_MAP_VS_TRUTH}")
