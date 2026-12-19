@@ -97,3 +97,53 @@ def test_instrument_setup_tags():
     assert s["args"] == ["--instrument", "cmd6l", "--orientation", "both", "--height", "0.1"]
     assert s["suffix"] == "_6lHVh0p1"
     assert e3.instrument_setup("cmd6l", None, None)["suffix"] == "_6lH"
+
+
+def test_ws_free_and_mirror_tags():
+    assert e3.ws_fixed_params(2) == {"a": True, "m": False, "sigma_w": True, "sigma_s": False}
+    assert e3.ws_fixed_params(0) == {"a": True, "m": True, "sigma_w": True, "sigma_s": True}
+    import pytest
+    with pytest.raises(ValueError):
+        e3.ws_fixed_params(5)
+    assert e3.epochs_suffix((1, 4, 6, 7)) == "" and e3.epochs_suffix(range(1, 8)) == "e7"
+    old = dict(e3.MIRROR_OPTS)
+    try:
+        e3.MIRROR_OPTS.update(epochs=(1, 4, 6, 7), ws_free=None)
+        n = e3.mirror_names("lens", 1)
+        assert n["free"].endswith("e3lenss1_surface") and n["pin_tdr"].endswith("e3lenss1_surface_pintdr")
+        e3.MIRROR_OPTS.update(epochs=tuple(range(1, 8)), ws_free=2)
+        n = e3.mirror_names("lens", 1)
+        assert n["free"].endswith("e3lenss1e7_surface_wf2")
+        assert n["pin_tdr"] == n["free"] + "_pintdr"              # what run_pinned_tdr names pass 2
+        assert n["full_pintdr"] == n["full"] + "_pintdr"
+        assert set(e3.MIRROR_ARMS) <= set(n)
+    finally:
+        e3.MIRROR_OPTS.clear()
+        e3.MIRROR_OPTS.update(old)
+
+
+def test_mirror_config_full_arms(tmp_path):
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "mfc2_synthetic", "d0p225_wslens_e7", "mfc2_real_synthetic_mirror_d0p225_wslens_e7.json")
+    old = dict(e3.MIRROR_OPTS)
+    try:
+        e3.MIRROR_OPTS.update(epochs=tuple(range(1, 8)), ws_free=2)
+        tag = e3.mirror_tag("lens", 1)
+        raw = json.load(open(src))
+        base = next(iter(raw.values()))
+        os.makedirs(tmp_path / tag)
+        json.dump({f"mfc2_real_synthetic_mirror_{tag}": base},
+                  open(tmp_path / tag / f"mfc2_real_synthetic_mirror_{tag}.json", "w"))
+        cfg = e3.write_mirror_config(["lens"], [1], str(tmp_path), str(tmp_path / "e3.json"))
+        out = json.load(open(cfg))
+        n = e3.mirror_names("lens", 1)
+        assert out[n["full_pintruth"]]["extends"] == n["full"]
+        assert out[n["full_pintruth"]]["pin_layers"] == [True, False]
+        for arm in ("free", "full"):
+            assert out[n[arm]]["ws_fixed_params"] == e3.ws_fixed_params(2)
+        dirs = {out[n[a]]["output_dir"] for a in ("free", "pin_truth", "full", "full_pintruth")}
+        assert len(dirs) == 4 and all(d.endswith("_wf2") for d in dirs)
+        assert n["full_pintdr"] not in out and n["pin_tdr"] not in out     # made by run_pinned_tdr
+    finally:
+        e3.MIRROR_OPTS.clear()
+        e3.MIRROR_OPTS.update(old)
