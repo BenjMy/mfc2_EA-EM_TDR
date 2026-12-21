@@ -427,7 +427,25 @@ def write_mirror_config(truths, seeds, root, out_json) -> str:
     return out_json
 
 
-def run_all_mirror(truths, seeds, config, extra, dry=False, keep_going=False):
+def _arm_run_dir(n, arm, config):
+    """Latest run folder of an arm (None if none)."""
+    if arm == "pin_tdr":
+        return _latest_pintdr(n["free"], config)
+    if arm == "full_pintdr":
+        return _latest_pintdr(n["full"], config)
+    if arm == "full_pinl1":
+        return _latest_pintdr(n["full"], config, ws_horizon=1)
+    return _latest(n[arm], config)
+
+
+def _arm_done(n, arm, config) -> bool:
+    rd = _arm_run_dir(n, arm, config)
+    return bool(rd) and os.path.exists(os.path.join(rd, "output_model", "theta_calc.npy"))
+
+
+def run_all_mirror(truths, seeds, config, extra, dry=False, keep_going=False, arms=None, resume=False):
+    """``arms``: subset of MIRROR_ARMS to run (None = all; a pinned arm needs its pass-1 arm, free or full,
+    to exist). ``resume``: skip an arm whose latest run finished (output_model/theta_calc.npy)."""
     failed = []
     for truth in truths:
         for seed in seeds:
@@ -440,6 +458,11 @@ def run_all_mirror(truths, seeds, config, extra, dry=False, keep_going=False):
                      ("full_pinl1", lambda: _pin_tdr(n["full"], config, extra, dry, ws_horizon=1)),
                      ("full_pintruth", lambda: _pipeline(n["full_pintruth"], config, extra, dry))]
             for arm, fn in steps:
+                if arms is not None and arm not in arms:
+                    continue
+                if resume and not dry and _arm_done(n, arm, config):
+                    print(f"[E3] done, skipped: {truth} s{seed} {arm}", flush=True)
+                    continue
                 try:
                     fn()
                 except Exception as exc:                       # noqa: BLE001
@@ -558,6 +581,11 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--score-only", action="store_true")
     ap.add_argument("--keep-going", action="store_true", help="continue after a failed run")
+    ap.add_argument("--arms", nargs="+", default=None, choices=MIRROR_ARMS,
+                    help="mirror only: run only these arms (pinned arms need their pass-1 arm: pin_tdr -> free, "
+                         "full_pintdr / full_pinl1 -> full)")
+    ap.add_argument("--resume", action="store_true",
+                    help="mirror only: skip arms whose latest run finished (restart after an interruption)")
     a = ap.parse_args(argv)
     quick = ["--quick"] if a.quick else []
     if a.setup == "mirror":
@@ -576,7 +604,8 @@ def main(argv=None):
         config = write_mirror_config(truths, seeds, a.mirror_root, os.path.join(out_dir, "e3_scenarios.json"))
         extra = ["--data-source", "real", "--mode", "2d"] + quick
         if not a.score_only:
-            for f in run_all_mirror(truths, seeds, config, extra, dry=a.dry_run, keep_going=a.keep_going):
+            for f in run_all_mirror(truths, seeds, config, extra, dry=a.dry_run, keep_going=a.keep_going,
+                                    arms=a.arms, resume=a.resume):
                 print("[E3][FAILED]", *f)
         if not a.dry_run:
             summarise(score_all_mirror(truths, seeds, config, out_dir), out_dir)
