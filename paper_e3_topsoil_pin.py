@@ -32,7 +32,9 @@ data (*_ec_true.npy) and the noisy theta (*_theta_noisy.npy), nearest grid point
     python paper_e3_topsoil_pin.py --setup mirror --instrument cmd6l --orientation HCP --keep-going   # multi-coil 6L
 
 Mirror arms: free, pin_tdr, pin_truth, full (as above) plus full_pintdr (the full run, 15 + 30 cm TDR, then layer 0
-pinned to the TDR-derived EC: the main real-data method) and full_pintruth (its oracle). Mirrors use all 7 survey
+pinned to the TDR-derived EC with layer 0's own calibrated WS), full_pinl1 (same, but the WS that turns the 15 cm TDR
+theta into EC is layer 1's: K of the well-determined deep layer, so the pin does not inherit the free run's layer-0
+EC bias; assumes the same WS in both layers) and full_pintruth (the oracle). Mirrors use all 7 survey
 epochs by default (--epochs; tag suffix e7). --ws-free K frees the first K WS parameters in hyp1's order
 (sigma_s, m, sigma_w, a; K = 2 = hyp1's best) and adds _wf<K> to the arms' names. The summary adds the EC bias on the
 wet epochs (mean true EC above the median epoch) and the paired change full_pintdr - full.
@@ -141,9 +143,11 @@ def run_all(truths, seeds, k, config, extra, dry=False, keep_going=False):
     return failed
 
 
-def _pin_tdr(free_scenario, config, extra, dry):
+def _pin_tdr(free_scenario, config, extra, dry, ws_horizon=None):
     cmd = [sys.executable, os.path.join(HERE, "run_pinned_tdr.py"), "--scenario", free_scenario,
            "--config", config, "--pass1-dir", "LATEST"] + extra
+    if ws_horizon is not None:
+        cmd += ["--ws-horizon", str(ws_horizon)]
     if dry:
         print("[E3] $", " ".join(cmd).replace("LATEST", f"<latest run of {free_scenario}>"), flush=True)
         return
@@ -210,13 +214,14 @@ def score_all(truths, seeds, k, config, out_dir) -> list[dict]:
     return rows
 
 
-def _latest_pintdr(free_scenario, config):
-    """pass-2 config lives in the pass-1 folder; its output_dir is the free one + '_pintdr'."""
+def _latest_pintdr(free_scenario, config, ws_horizon=None):
+    """pass-2 config lives in the pass-1 folder; its output_dir is the free one + '_pintdr[_l<H>]'."""
     p1 = _latest(free_scenario, config)
     if p1 is None:
         return None
-    cfg2 = os.path.join(p1, "pass2_scenarios.json")
-    return _latest(free_scenario + "_pintdr", cfg2) if os.path.exists(cfg2) else None
+    cfg2 = os.path.join(p1, run_pinned_tdr.pass2_config_name(ws_horizon))
+    name = free_scenario + run_pinned_tdr.pass2_suffix(ws_horizon)
+    return _latest(name, cfg2) if os.path.exists(cfg2) else None
 
 
 def summarise(rows, out_dir):
@@ -250,7 +255,7 @@ def summarise(rows, out_dir):
             lines += ["", "EC bias on the wet epochs (mS/m), mean over seeds:", ""]
             for s in [s for s in summ if s["truth"] == truth]:
                 lines.append(f"- {s['arm']} layer {s['layer']}: {s['ec_bias_wet_mean']:+.2f}")
-        for pin, ref in (("pin_tdr", "free"), ("full_pintdr", "full")):
+        for pin, ref in (("pin_tdr", "free"), ("full_pintdr", "full"), ("full_pinl1", "full")):
             head = ["", f"Paired change {pin} - {ref} in theta RMSE (negative = pinning helps):", ""]
             body = []
             for lay in sorted({r["layer"] for r in rows}):
@@ -280,7 +285,8 @@ def _figure(summ, out_dir):
     truths = sorted({s["truth"] for s in summ})
     fig, axes = plt.subplots(1, len(truths), figsize=(5.5 * len(truths), 4), squeeze=False, sharey=True)
     colors = {"free": "#888888", "pin_tdr": "#1f77b4", "pin_truth": "#2ca02c", "full": "#d62728",
-              "full_pintdr": "#9467bd", "full_pintruth": "#17becf"}
+              "full_pintdr": "#9467bd", "full_pinl1": "#ff7f0e",
+              "full_pintruth": "#17becf"}
     for ax, truth in zip(axes[0], truths):
         ss = [s for s in summ if s["truth"] == truth]
         layers = sorted({s["layer"] for s in ss})
@@ -307,7 +313,7 @@ MIRROR_TRUTHS = {"constant": [], "lens": ["--ws-truth", "lens"],
 MIRROR_SEEDS = (1, 2, 3)
 MIRROR_EPOCHS = (1, 2, 3, 4, 5, 6, 7)   # all 7 real survey dates (the generator's own default is 1 4 6 7)
 GEN_DEFAULT_EPOCHS = (1, 4, 6, 7)
-MIRROR_ARMS = ARMS + ("full_pintdr", "full_pintruth")
+MIRROR_ARMS = ARMS + ("full_pintdr", "full_pinl1", "full_pintruth")
 # --ws-free K: free Waxman-Smits parameters in hyp1's order (hyp1_layers_ws_freedom.FREE_ORDER)
 WS_FREE_ORDER = ("sigma_s", "m", "sigma_w", "a")
 MIRROR_OPTS = {"epochs": MIRROR_EPOCHS, "ws_free": None}   # set by main()
@@ -364,7 +370,8 @@ def mirror_names(truth: str, seed: int) -> dict:
     sfx = arm_suffix()
     return {"base": base, "free": f"{base}_surface{sfx}", "pin_truth": f"{base}_surface_pintruth{sfx}",
             "full": f"{base}_full{sfx}", "pin_tdr": f"{base}_surface{sfx}_pintdr",
-            "full_pintruth": f"{base}_full_pintruth{sfx}", "full_pintdr": f"{base}_full{sfx}_pintdr"}
+            "full_pintruth": f"{base}_full_pintruth{sfx}", "full_pintdr": f"{base}_full{sfx}_pintdr",
+            "full_pinl1": f"{base}_full{sfx}_pintdr_l1"}
 
 
 def generate_mirrors(truths, seeds, root, extra_gen, dry) -> list[str]:
@@ -430,6 +437,7 @@ def run_all_mirror(truths, seeds, config, extra, dry=False, keep_going=False):
                      ("pin_truth", lambda: _pipeline(n["pin_truth"], config, extra, dry)),
                      ("full", lambda: _pipeline(n["full"], config, extra, dry)),
                      ("full_pintdr", lambda: _pin_tdr(n["full"], config, extra, dry)),
+                     ("full_pinl1", lambda: _pin_tdr(n["full"], config, extra, dry, ws_horizon=1)),
                      ("full_pintruth", lambda: _pipeline(n["full_pintruth"], config, extra, dry))]
             for arm, fn in steps:
                 try:
@@ -496,6 +504,8 @@ def score_all_mirror(truths, seeds, config, out_dir) -> list[dict]:
                     rd = _latest_pintdr(n["free"], config)
                 elif arm == "full_pintdr":
                     rd = _latest_pintdr(n["full"], config)
+                elif arm == "full_pinl1":
+                    rd = _latest_pintdr(n["full"], config, ws_horizon=1)
                 else:
                     rd = _latest(n[arm], config)
                 if rd is None or not os.path.isdir(os.path.join(rd, "output_model")):

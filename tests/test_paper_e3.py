@@ -147,3 +147,27 @@ def test_mirror_config_full_arms(tmp_path):
     finally:
         e3.MIRROR_OPTS.clear()
         e3.MIRROR_OPTS.update(old)
+
+
+def test_pin_with_layer1_ws(tmp_path):
+    import run_pinned_tdr
+    om = tmp_path / "output_model"
+    om.mkdir()
+    np.savez(om / "reference_grid.npz", x=np.array([0.0, 10.0]), y=np.array([0.0, 0.0]))
+    np.save(om / "ws_params.npy", np.array([[0.5, 3.0, 500.0, 300.0], [0.5, 2.5, 500.0, 100.0]]))
+    np.save(om / "tdr_train_theta.npy", np.array([0.2, 0.3]))
+    np.save(om / "tdr_train_positions.npy", np.array([0, 1]))
+    np.save(om / "tdr_train_times.npy", np.array([0, 0]))
+    np.save(om / "tdr_train_layers.npy", np.array([0, 0]))
+    np.save(om / "ec_optimal.npy", np.zeros((1, 2, 2)))
+    z = np.load(run_pinned_tdr.build_pin_file(str(om), horizon=0, ws_horizon=1,
+                                              out_path=str(om / "pin_l1.npz")))
+    assert np.isclose(z["ec"][0, 0, 0], 600 * 0.2 ** 2.5 / 0.5)       # layer-1 WS, layer-0 TDR theta
+    assert run_pinned_tdr.pass2_suffix(None) == "_pintdr" and run_pinned_tdr.pass2_suffix(1) == "_pintdr_l1"
+    assert run_pinned_tdr.pass2_config_name(None) == "pass2_scenarios.json"
+    assert run_pinned_tdr.pass2_config_name(1) == "pass2_scenarios_l1.json"
+    import pytest
+    with pytest.raises(ValueError):
+        run_pinned_tdr.build_pin_file(str(om), horizon=0, ws_horizon=2)
+    n = e3.mirror_names("lens", 1)
+    assert n["full_pinl1"] == n["full"] + run_pinned_tdr.pass2_suffix(1)
