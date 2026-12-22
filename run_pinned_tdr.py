@@ -34,13 +34,26 @@ NEEDED = ("ws_params", "tdr_train_theta", "tdr_train_positions", "tdr_train_time
           "synthetic_time_lapse_theta")
 
 
+def _ws_h(horizon: int, ws_horizon: int | None, params) -> int:
+    """Horizon whose calibrated WS converts the TDR theta to EC: the pinned one, or ``ws_horizon``.
+
+    ``ws_horizon`` (e.g. 1) takes K = sigma_w + sigma_s, a and m from a horizon whose EC the EM data
+    determine well, so the pin does not inherit the bias of the pinned horizon's own EC (its WS was
+    calibrated on that EC: re-deriving the pin from it returns the same WS). Assumes both horizons share
+    the same WS."""
+    h = horizon if ws_horizon is None else int(ws_horizon)
+    if not 0 <= h < len(params):
+        raise ValueError(f"ws horizon {h} out of range (0-{len(params) - 1})")
+    return h
+
+
 def build_pin_file(output_model_dir: str, horizon: int = 0, ec_bounds=None,
-                   out_path: str | None = None) -> str:
+                   out_path: str | None = None, ws_horizon: int | None = None) -> str:
     """Derive the pinned-horizon EC from a finished pass-1 ``output_model`` folder."""
     d = output_model_dir
     if (os.path.exists(os.path.join(d, "reference_grid.npz"))
             and not os.path.exists(os.path.join(d, "synthetic_x_coords.npy"))):
-        return build_pin_file_grid(d, horizon, ec_bounds, out_path)
+        return build_pin_file_grid(d, horizon, ec_bounds, out_path, ws_horizon)
     missing = [n for n in NEEDED if not os.path.exists(os.path.join(d, n + ".npy"))]
     if missing:
         raise FileNotFoundError(
@@ -49,13 +62,13 @@ def build_pin_file(output_model_dir: str, horizon: int = 0, ec_bounds=None,
     ld = lambda n: np.load(os.path.join(d, n + ".npy"))      # noqa: E731
     params, layers = ld("ws_params"), ld("tdr_train_layers")
     is_cal = os.path.join(d, "is_calibrated.npy")
-    if os.path.exists(is_cal) and not np.load(is_cal)[horizon]:
-        raise ValueError(f"horizon {horizon} is not calibrated: nothing to pin to TDR.")
+    if os.path.exists(is_cal) and not np.load(is_cal)[_ws_h(horizon, ws_horizon, params)]:
+        raise ValueError(f"horizon {_ws_h(horizon, ws_horizon, params)} is not calibrated: nothing to pin to TDR.")
     sel = layers == horizon
     x, y = ld("synthetic_x_coords"), ld("synthetic_y_coords")
     n_time, n_layers = ld("synthetic_time_lapse_theta").shape[1], params.shape[0]
     ec = pin_from_tdr.derive_pin_ec(
-        ld("tdr_train_theta")[sel], ld("tdr_train_positions")[sel], params[horizon], x,
+        ld("tdr_train_theta")[sel], ld("tdr_train_positions")[sel], params[_ws_h(horizon, ws_horizon, params)], x,
         point_y=None if np.allclose(y, y[0]) else y,
         obs_times=ld("tdr_train_times")[sel], n_time=n_time, ec_bounds=ec_bounds)
     full = np.full((n_time, len(x), n_layers), np.nan)
@@ -70,7 +83,7 @@ NEEDED_GRID = ("ws_params", "tdr_train_theta", "tdr_train_positions", "tdr_train
 
 
 def build_pin_file_grid(output_model_dir: str, horizon: int = 0, ec_bounds=None,
-                        out_path: str | None = None) -> str:
+                        out_path: str | None = None, ws_horizon: int | None = None) -> str:
     """Real-data branch (field data or a synthetic mirror): TDR positions index ``reference_grid.npz``.
 
     Writes ``pin_ec_tdr.npz`` with ``xy`` (n_points, 2) and ``ec`` (n_time, n_points, n_layers; NaN
@@ -82,14 +95,14 @@ def build_pin_file_grid(output_model_dir: str, horizon: int = 0, ec_bounds=None,
     ld = lambda n: np.load(os.path.join(d, n + ".npy"))      # noqa: E731
     params, layers = ld("ws_params"), ld("tdr_train_layers")
     is_cal = os.path.join(d, "is_calibrated.npy")
-    if os.path.exists(is_cal) and not np.load(is_cal)[horizon]:
-        raise ValueError(f"horizon {horizon} is not calibrated: nothing to pin to TDR.")
+    if os.path.exists(is_cal) and not np.load(is_cal)[_ws_h(horizon, ws_horizon, params)]:
+        raise ValueError(f"horizon {_ws_h(horizon, ws_horizon, params)} is not calibrated: nothing to pin to TDR.")
     ref = np.load(os.path.join(d, "reference_grid.npz"))
     x, y = np.asarray(ref["x"], float), np.asarray(ref["y"], float)
     n_time, n_layers = ld("ec_optimal").shape[0], params.shape[0]
     sel = layers == horizon
     ec = pin_from_tdr.derive_pin_ec(
-        ld("tdr_train_theta")[sel], ld("tdr_train_positions")[sel], params[horizon], x, point_y=y,
+        ld("tdr_train_theta")[sel], ld("tdr_train_positions")[sel], params[_ws_h(horizon, ws_horizon, params)], x, point_y=y,
         obs_times=ld("tdr_train_times")[sel], n_time=n_time, ec_bounds=ec_bounds)
     full = np.full((n_time, len(x), n_layers), np.nan)
     full[:, :, horizon] = ec
@@ -108,23 +121,33 @@ def latest_run_dir(scenario: str, config: str | None = None) -> str:
 
 
 def write_pass2_config(scenario: str, pin_file: str, horizon: int, out_json: str,
-                       base_config: str | None = None) -> str:
+                       base_config: str | None = None, suffix: str = "_pintdr") -> str:
     import scenario_loader as sl
     base = base_config or os.path.join(HERE, "ensemble_scenarios.json")
     raw = json.load(open(base, encoding="utf-8"))
     cfg = sl.load_scenario(scenario, base_config) if base_config else sl.load_scenario(scenario)
-    name = f"{scenario}_pintdr"
+    name = f"{scenario}{suffix}"
     n_layers = len(cfg.depths0) + 1
     raw[name] = {
         "extends": scenario,
         "description": f"Pass 2 of the TDR-pinned experiment: '{scenario}' with horizon "
                        f"{horizon} pinned to the EC derived from TDR + calibrated WS ({pin_file}).",
-        "output_dir": cfg.output_dir + "_pintdr", "cache_tag": f"{cfg.cache_tag}_pintdr",
+        "output_dir": cfg.output_dir + suffix, "cache_tag": f"{cfg.cache_tag}{suffix}",
         "pin_layers": [i == horizon for i in range(n_layers)],
         "pin_source": "file", "pin_ec_file": os.path.abspath(pin_file),
     }
     json.dump(raw, open(out_json, "w", encoding="utf-8"), indent=2)
     return name
+
+
+def pass2_suffix(ws_horizon: int | None) -> str:
+    """'_pintdr' (WS of the pinned horizon) or '_pintdr_l<H>' (WS of horizon H)."""
+    return "_pintdr" if ws_horizon is None else f"_pintdr_l{int(ws_horizon)}"
+
+
+def pass2_config_name(ws_horizon: int | None) -> str:
+    """Pass-2 scenario JSON in the pass-1 folder; one per WS source so the variants do not overwrite."""
+    return "pass2_scenarios" + pass2_suffix(ws_horizon)[len("_pintdr"):] + ".json"
 
 
 def _run(scenario, config, extra):
@@ -143,17 +166,28 @@ def main(argv=None):
     ap.add_argument("--derive-only", action="store_true", help="stop after writing the pin file")
     ap.add_argument("--config", help="scenario JSON (default ensemble_scenarios.json)")
     ap.add_argument("--ec-max", type=float, default=None, help="clip the pin to <= this mS/m")
+    ap.add_argument("--ws-horizon", type=int, default=None,
+                    help="take the WS that converts TDR theta to EC from this horizon (e.g. 1: K of the well-\n"
+                         "determined deep layer, needs its TDR) instead of the pinned one. Pass 2 is then\n"
+                         "'<scenario>_pintdr_l<H>' (pin file and pass-2 config get the same suffix)")
     a, extra = ap.parse_known_args(argv)        # unknown args (--mode, --num-swc-positions) go to run_pipeline
     if not a.pass1_dir:
         _run(a.scenario, a.config, extra)
     p1 = a.pass1_dir or latest_run_dir(a.scenario, a.config)
-    pin = build_pin_file(os.path.join(p1, "output_model"), a.horizon,
-                         (0.0, a.ec_max) if a.ec_max else None)
+    suffix = pass2_suffix(a.ws_horizon)
+    om = os.path.join(p1, "output_model")
+    pin_out = None
+    if a.ws_horizon is not None:
+        grid = os.path.exists(os.path.join(om, "reference_grid.npz")) and not os.path.exists(
+            os.path.join(om, "synthetic_x_coords.npy"))
+        pin_out = os.path.join(om, PIN_FILE.replace(".npy", suffix[len("_pintdr"):] + (".npz" if grid else ".npy")))
+    pin = build_pin_file(om, a.horizon, (0.0, a.ec_max) if a.ec_max else None, out_path=pin_out,
+                         ws_horizon=a.ws_horizon)
     print(f"[pinned-tdr] pin EC written: {pin}")
     if a.derive_only:
         return
-    cfg_json = os.path.join(p1, "pass2_scenarios.json")
-    name = write_pass2_config(a.scenario, pin, a.horizon, cfg_json, a.config)
+    cfg_json = os.path.join(p1, pass2_config_name(a.ws_horizon))
+    name = write_pass2_config(a.scenario, pin, a.horizon, cfg_json, a.config, suffix=suffix)
     _run(name, cfg_json, extra)
 
 

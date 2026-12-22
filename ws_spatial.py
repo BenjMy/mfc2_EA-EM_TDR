@@ -15,6 +15,13 @@ Implements the numerical part of to-do items A-D and F (see ``to-do.md``):
   ``loso_summary`` / ``choose_method``: compare pooled, kernel, Voronoi and IDW by
   leave-one-STATION-out CV of theta at the held-out station (same metric for all) and pick the
   simplest method not worse than the best by more than one standard error.
+* **G** ``gp`` (alias ``station-gp``): the per-station ``sigma_s`` spread by a Gaussian process
+  (simple kriging around the pooled value) whose nugget is each station's own posterior variance
+  plus a shared extra nugget, with length scale / sill / extra nugget chosen by maximum marginal
+  likelihood. Unlike voronoi / idw it does not copy a noisy station into the map, and unlike the
+  LOO-CV kernel it keeps a single well-constrained station that departs from the rest. Selectable
+  with ``--ws-spatial gp``; its default prior shrinkage is ``GP_DEFAULT_SHRINKAGE`` (low, because
+  4-7 observations per station are otherwise pulled back onto the pooled value).
 * **D** ``build_station_mapping``: the per-point parameters ``(4, n_layers, n_points)`` of a
   station-based method, in the same container as the kernel mapping
   (``localized_mapping.LocalizedMapping``), so Step 5 / Step 6 need no other change.
@@ -45,17 +52,25 @@ PARAMS = ("a", "m", "sigma_w", "sigma_s")
 # "localized" = Gaspari-Cohn kernel-localized fit per EM point. voronoi / idw = per-station sigma_s,
 # kept as a COMPARISON diagnostic (loso_predictions, build_station_mapping), not a --ws-spatial choice
 # (decision RD0.1, 2026-11-20).
-SPATIAL_CHOICES = ("global", "localized")            # what --ws-spatial offers (the maps' calibration unit)
-STATION_METHODS = ("voronoi", "idw")                 # comparison-only: not selectable on the command line
+SPATIAL_CHOICES = ("global", "localized")            # the maps' calibration unit (kernel family)
+STATION_METHODS = ("voronoi", "idw", "gp")           # per-station sigma_s, spread over the field
+CLI_CHOICES = SPATIAL_CHOICES + ("gp",)              # what --ws-spatial offers (voronoi / idw stay comparison-only)
 ALL_METHODS = SPATIAL_CHOICES + STATION_METHODS      # what the Python API / leave-one-station-out compare
-SIMPLICITY_ORDER = ("global", "voronoi", "idw", "localized")
+SIMPLICITY_ORDER = ("global", "voronoi", "idw", "gp", "localized")
 # Names before 2026-11-20; still accepted (normalize_spatial) so old commands / scripts keep working.
 SPATIAL_ALIASES = {"pooled": "global", "kernel": "localized"}
+NEW_ALIASES = {"station-gp": "gp", "station_gp": "gp"}     # silent: same method, longer name
+GP_DEFAULT_SHRINKAGE = 0.01      # prior weight of a station fit under 'gp' (1 = the pooled fit's)
+GP_ELL_FACTORS = (0.5, 1.0, 1.5, 2.0, 3.0, 5.0)     # length scale, x median nearest-neighbour station spacing
+GP_SILL_FRACS = (0.05, 0.1, 0.25, 0.5, 1.0)         # prior std of sigma_s around the pooled value, x pooled value
+GP_TAU_FRACS = (0.0, 0.1, 0.25, 0.5)                # extra nugget std (EC error, model error), x pooled value
 
 
 def normalize_spatial(value):
     """Map the old names ('pooled', 'kernel') to the current ones; anything else is returned
     unchanged (validation against ``SPATIAL_CHOICES`` stays with the caller / argparse)."""
+    if isinstance(value, str) and value in NEW_ALIASES:
+        return NEW_ALIASES[value]
     if isinstance(value, str) and value in SPATIAL_ALIASES:
         new = SPATIAL_ALIASES[value]
         print(f"[WS SPATIAL] '{value}' is the old name of '{new}' (renamed 2026-11-20); using '{new}'.")
@@ -216,6 +231,7 @@ class StationFits:
     valid: np.ndarray             # (n_layers, n_stations) bool: fitted (>= MIN_STATION_OBS obs)
     at_bound: np.ndarray          # (n_layers, n_stations) bool: a free parameter sits on a bound
     free: tuple = ("sigma_s",)
+    sigma_s_sd: np.ndarray | None = None   # (n_layers, n_stations) linearised posterior std of sigma_s
     shrinkage: float = 1.0
     notes: list = field(default_factory=list)
 
@@ -254,6 +270,8 @@ def fit_stations(obs: ProbeObs, pooled: np.ndarray, *, fixed_params=None, ws_bou
     at_bound = np.zeros((n_layers, n_st), dtype=bool)
     sx = np.zeros(n_st)
     sy = np.zeros(n_st)
+    jtj = np.zeros((n_layers, n_st))
+    sse = np.zeros((n_layers, n_st))
     ok_all = obs.valid()
     for s_i, st in enumerate(stations):
         of_st = obs.station == st
@@ -271,30 +289,46 @@ def fit_stations(obs: ProbeObs, pooled: np.ndarray, *, fixed_params=None, ws_bou
                 lambda_reg=0.1 * float(shrinkage))
             params[:, layer, s_i] = [a, mm, sw, ss]
             rmse[layer, s_i] = float(np.sqrt(np.mean((obs.theta[m] - pred) ** 2)))
+            # d theta / d sigma_s = -theta / (m (sigma_w + sigma_s)): sum of squared sensitivities
+            jac = np.asarray(pred, dtype=float) / (max(mm, 1e-6) * max(sw + ss, 1e-6))
+            jtj[layer, s_i] = float(np.sum(obs.weight[m] / np.mean(obs.weight[m]) * jac ** 2))
+            sse[layer, s_i] = float(np.sum((obs.theta[m] - pred) ** 2))
             valid[layer, s_i] = True
             tol = 1e-6
             vals = (a, mm, sw, ss)
             at_bound[layer, s_i] = any(
                 (vals[i] <= lo[i] + tol * max(1.0, abs(lo[i])) or vals[i] >= hi[i] - tol * max(1.0, abs(hi[i])))
                 for i, p in enumerate(PARAMS) if p in free_eff)
+    # posterior std of sigma_s: residual variance pooled over the horizon's fitted stations (4-7
+    # observations per station are too few for a per-station variance), over the sensitivity.
+    sd = np.full((n_layers, n_st), np.nan)
+    for layer in range(n_layers):
+        ok = valid[layer] & (jtj[layer] > 0)
+        dof = int(n_obs[layer, ok].sum()) - int(ok.sum())
+        if ok.any() and dof > 0:
+            s2 = float(sse[layer, ok].sum()) / dof
+            sd[layer, ok] = np.sqrt(s2 / jtj[layer, ok])
     return StationFits(stations=stations, x=sx, y=sy, params=params, n_obs=n_obs, rmse=rmse,
                        valid=valid, at_bound=at_bound, free=free_eff, shrinkage=float(shrinkage),
-                       notes=notes)
+                       notes=notes, sigma_s_sd=sd)
 
 
 def write_ws_by_station_csv(sf: StationFits, path: str) -> str:
-    """``ws_by_station.csv``: station, x, y, horizon, a, m, sigma_w, sigma_s, n_obs, rmse, fitted, at_bound."""
+    """``ws_by_station.csv``: station, x, y, horizon, a, m, sigma_w, sigma_s, n_obs, rmse, fitted, at_bound,
+    sigma_s_sd (linearised posterior std; empty when not computed)."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow(["station", "x", "y", "horizon", *PARAMS, "n_obs", "rmse", "fitted", "at_bound"])
+        w.writerow(["station", "x", "y", "horizon", *PARAMS, "n_obs", "rmse", "fitted", "at_bound", "sigma_s_sd"])
         for layer in range(sf.params.shape[1]):
             for s_i, st in enumerate(sf.stations):
                 w.writerow([st, f"{sf.x[s_i]:.3f}", f"{sf.y[s_i]:.3f}", layer,
                             *(f"{sf.params[k, layer, s_i]:.6g}" for k in range(4)),
                             int(sf.n_obs[layer, s_i]),
                             ("" if not np.isfinite(sf.rmse[layer, s_i]) else f"{sf.rmse[layer, s_i]:.6f}"),
-                            int(sf.valid[layer, s_i]), int(sf.at_bound[layer, s_i])])
+                            int(sf.valid[layer, s_i]), int(sf.at_bound[layer, s_i]),
+                            ("" if sf.sigma_s_sd is None or not np.isfinite(sf.sigma_s_sd[layer, s_i])
+                             else f"{sf.sigma_s_sd[layer, s_i]:.6g}")])
     return path
 
 
@@ -308,14 +342,70 @@ def station_fits_to_dict(sf: StationFits) -> dict:
 
 
 # ======================================================================== C: spreading
+@dataclass
+class GPFit:
+    """Hyper-parameters of a station GP (one horizon) and its posterior on the targets."""
+    ell: float
+    sill_sd: float
+    tau_sd: float
+    mean: np.ndarray       # (n_targets,)
+    sd: np.ndarray         # (n_targets,)
+
+
+def gp_spread(values, noise_sd, sx, sy, tx, ty, prior_mean: float) -> GPFit:
+    """Simple kriging of station ``values`` around ``prior_mean`` (squared-exponential covariance).
+
+    Each station's nugget is ``noise_sd**2 + tau**2``: its own posterior variance plus a shared
+    extra term (static EC error, model error). Length scale, sill and ``tau`` are chosen on a grid
+    by maximum marginal likelihood (grids: ``GP_*``, scaled by the median station spacing and by
+    ``prior_mean``). With one or two stations the length scale is not identified: the largest
+    candidate is kept, i.e. the map stays smooth.
+    """
+    v = np.asarray(values, dtype=float)
+    nsd = np.asarray(noise_sd, dtype=float)
+    nsd = np.where(np.isfinite(nsd), nsd, np.nanmax(nsd) if np.isfinite(nsd).any() else 0.0)
+    sx, sy = np.asarray(sx, dtype=float), np.asarray(sy, dtype=float)
+    tx, ty = np.asarray(tx, dtype=float), np.asarray(ty, dtype=float)
+    scale = max(abs(float(prior_mean)), 1e-6)
+    d_ss = np.hypot(sx[:, None] - sx[None, :], sy[:, None] - sy[None, :])
+    spacing = float(np.median(nearest_neighbour_spacing(sx, sy))) if len(v) > 1 else 1.0
+    spacing = spacing if np.isfinite(spacing) and spacing > 0 else 1.0
+    r = v - float(prior_mean)
+    best = None
+    for f_ell in GP_ELL_FACTORS:
+        ell = f_ell * spacing
+        k0 = np.exp(-0.5 * (d_ss / ell) ** 2)
+        for f_sill in GP_SILL_FRACS:
+            sill = (f_sill * scale) ** 2
+            for f_tau in GP_TAU_FRACS:
+                tau2 = (f_tau * scale) ** 2
+                cov = sill * k0 + np.diag(nsd ** 2 + tau2 + 1e-9 * sill)
+                try:
+                    chol = np.linalg.cholesky(cov)
+                except np.linalg.LinAlgError:
+                    continue
+                alpha = np.linalg.solve(chol.T, np.linalg.solve(chol, r))
+                nll = 0.5 * float(r @ alpha) + float(np.log(np.diag(chol)).sum())
+                if best is None or nll < best[0] - 1e-12:
+                    best = (nll, ell, sill, tau2, alpha, chol)
+    _, ell, sill, tau2, alpha, chol = best
+    k_ts = sill * np.exp(-0.5 * (np.hypot(tx[:, None] - sx[None, :], ty[:, None] - sy[None, :]) / ell) ** 2)
+    mean = float(prior_mean) + k_ts @ alpha
+    w = np.linalg.solve(chol, k_ts.T)
+    var = np.clip(sill - np.sum(w ** 2, axis=0), 0.0, None)
+    return GPFit(ell=float(ell), sill_sd=float(np.sqrt(sill)), tau_sd=float(np.sqrt(tau2)),
+                 mean=mean, sd=np.sqrt(var))
+
+
 def spread_station_params(sf: StationFits, tx: Sequence[float], ty: Sequence[float] | None,
-                          method: str, pooled: np.ndarray, *, power: float = 2.0
-                          ) -> tuple[np.ndarray, np.ndarray]:
+                          method: str, pooled: np.ndarray, *, power: float = 2.0,
+                          gp_out: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Per-target parameters ``(4, n_layers, n_targets)`` and ``fallback (n_layers, n_targets)``.
 
     ``voronoi``: the value of the nearest fitted station of the horizon. ``idw``: inverse
     distance weights ``1/d**power`` over the fitted stations (a target on a station takes its
-    value). Targets of a horizon without any fitted station take the pooled value
+    value). ``gp``: ``sigma_s`` by :func:`gp_spread` (other free parameters, if any, by idw); the
+    per-horizon ``GPFit`` goes to ``gp_out[layer]`` when a dict is given. Targets of a horizon without any fitted station take the pooled value
     (``fallback`` True). Distances are 2-D Euclidean (1-D when ``ty`` is None).
     """
     if method not in STATION_METHODS:
@@ -339,6 +429,14 @@ def spread_station_params(sf: StationFits, tx: Sequence[float], ty: Sequence[flo
                 wgt = 1.0 / np.maximum(d, 1e-12) ** power
             wgt /= wgt.sum(axis=1, keepdims=True)
             params[:, layer, :] = vals @ wgt.T
+            if method == "gp" and "sigma_s" in sf.free:
+                nsd = (sf.sigma_s_sd[layer, ok] if sf.sigma_s_sd is not None
+                       else np.zeros(int(ok.sum())))
+                g = gp_spread(vals[3], nsd, sf.x[ok], sf.y[ok], tx, ty, prior_mean=float(pooled[layer, 3]))
+                lo, hi = EMmethod.resolve_ws_bounds(None)
+                params[3, layer, :] = np.clip(g.mean, lo[3], hi[3])
+                if gp_out is not None:
+                    gp_out[layer] = g
         fallback[layer] = False
     return params, fallback
 
@@ -349,6 +447,7 @@ class SpatialMapping(lmap.LocalizedMapping):
     method: str = "voronoi"
     station_fits: StationFits | None = None
     power: float = 2.0
+    gp: dict | None = None                    # {layer: GPFit} under method 'gp' 
     pooled: np.ndarray | None = None          # (n_layers, 4) pooled values (prior centre, fallback)
 
 
@@ -382,10 +481,12 @@ def build_station_mapping(avg_model: np.ndarray, global_fit, *, method: str, poi
                       free=free, shrinkage=shrinkage)
     tx = np.asarray(point_x, dtype=float)
     ty = None if point_y is None else np.asarray(point_y, dtype=float)
-    params, fallback = spread_station_params(sf, tx, ty, method, pooled, power=power)
+    gp_out: dict = {}
+    params, fallback = spread_station_params(sf, tx, ty, method, pooled, power=power, gp_out=gp_out)
     return SpatialMapping(theta=lmap.theta_from_params(avg, params), bandwidth=float("nan"),
                           params=params, fallback=fallback, localized_fit=None,
-                          method=method, station_fits=sf, power=float(power), pooled=pooled)
+                          method=method, station_fits=sf, power=float(power), pooled=pooled,
+                          gp=gp_out or None)
 
 
 # ======================================================================== leave-one-station-out
