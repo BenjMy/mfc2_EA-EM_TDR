@@ -1215,18 +1215,17 @@ def apply_temperature_correction(
 ) -> np.ndarray:
     """
     FIX 3.6 — Temperature-correct inverted EC models before petrophysical
-    calibration, per Loiseau et al. (2026), Eq. 1.
+    calibration (coefficient after Loiseau et al., 2026, Eq. 1).
 
-    The paper defines the correction in the resistivity domain:
+    Soil EC rises with temperature, sigma(T) = sigma_ref * [1 + alpha * (T - T_ref)],
+    so the EC [mS/m] at the reference temperature is
 
-        rho_corr = rho / [1 + alpha * (T - T_ref)]                      (Eq. 1)
+        sigma_corr = sigma / [1 + alpha * (T - T_ref)]
 
-    This codebase's ``models`` arrays are bulk electrical CONDUCTIVITY
-    [mS/m] (sigma = 1/rho), not resistivity. Substituting sigma = 1/rho into
-    Eq. 1 and solving for sigma_corr gives the algebraically equivalent
-    conductivity-domain correction implemented here:
-
-        sigma_corr = sigma * [1 + alpha * (T - T_ref)]
+    i.e. a survey on warm soil is corrected DOWN and one on cold soil UP. In
+    resistivity this reads rho_corr = rho * [1 + alpha * (T - T_ref)]. The
+    correction used to multiply sigma by the bracket (wrong direction, it
+    amplified the temperature effect); fixed in Dec 2026.
 
     Parameters
     ----------
@@ -1243,6 +1242,10 @@ def apply_temperature_correction(
           * ``(num_layers,)``        -> one T per horizon (single-survey, or
                                           reused at every time step in
                                           time-lapse mode)
+          * ``(n_time,)``            -> one T per survey date, same for all
+                                          horizons (time-lapse only; if
+                                          n_time == num_layers it is read as
+                                          one T per horizon)
           * ``(n_time, num_layers)`` -> one T per (survey date, horizon),
                                           constant across measured positions
                                           -- the typical case when
@@ -1264,14 +1267,6 @@ def apply_temperature_correction(
 
     Notes
     -----
-    Directionality follows directly from the paper's resistivity-domain
-    formula via sigma = 1/rho (see derivation above) -- it has not been
-    independently re-derived against an instrument calibration sheet. If a
-    sanity check against known field behaviour (e.g. comparing surveys taken
-    at very different soil temperatures, before/after correction) suggests
-    the sign is backwards for your site, flip the sign of ``alpha`` rather
-    than editing the formula.
-
     If your number of survey dates happens to numerically equal your number
     of measured positions, disambiguate a ``(n_time, num_layers)`` array from
     a ``(num_points, num_layers)`` array by instead passing the fully
@@ -1293,10 +1288,17 @@ def apply_temperature_correction(
         and T.shape == (spatial_shape[0], spatial_shape[2])
     ):
         T = T[:, np.newaxis, :]   # (n_time, 1, num_layers)
+    elif (
+        models.ndim == 4
+        and T.ndim == 1
+        and T.size == spatial_shape[0]
+        and T.size not in (1, spatial_shape[2])
+    ):
+        T = T[:, np.newaxis, np.newaxis]   # (n_time, 1, 1)
 
     try:
         correction = 1.0 + alpha * (T - T_ref)
-        corrected = models * correction   # ensemble axis broadcasts automatically
+        corrected = models / correction   # ensemble axis broadcasts automatically
     except ValueError as exc:
         raise ValueError(
             f"temp_profiles with shape {np.asarray(temp_profiles).shape} cannot "
