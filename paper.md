@@ -17,8 +17,10 @@ inversions, (ii) calibrates a per-horizon Waxman-Smits relation on TDR, (iii) ra
 their TDR misfit, (iv) selects the stack depth K by recalibration, and (v) maps theta with an ensemble
 uncertainty. With a single coil geometry the top layer is poorly identifiable from ECa alone. We test
 whether pinning that layer to an EC derived from shallow TDR improves the deeper layer, on a synthetic
-twin with known truth and on the MFC2 field dataset (7 EMI epochs, 24 TDR stations at 15 and 30 cm),
-and we quantify the error added by the mismatch between the TDR and EMI support volumes.
+twin with known truth and on the MFC2 field dataset (7 EMI epochs, 20 TDR stations at 15 and 30 cm),
+and we quantify the error added by the mismatch between the TDR and EMI support volumes. In the field, EC
+follows moisture closely over time at each station, but stable station-to-station differences in EC, not
+explained by topsoil clay, prevent one calibration per layer from mapping absolute moisture between stations.
 
 ## 1. Introduction
 
@@ -28,18 +30,25 @@ and we quantify the error added by the mismatch between the TDR and EMI support 
   laterally and about 1-2 m in depth.
 - Layered inversion of ECa is non-unique; with one coil geometry the shallow layer is weakly constrained.
 - Field networks are mostly shallow (here 15 and 30 cm), so the deep layers are rarely calibrated directly.
-- **Questions.** Q1: does the ensemble pipeline translate ECa into SMC with tested accuracy?
-  Q2: does integrating shallow TDR still improve the *deep* SMC, by constraining the top layer of the
-  inversion? Q3: how much error comes from the TDR-EMI support-volume mismatch?
+- **Questions.** Q1: how accurately does the ensemble pipeline translate ECa into SMC at stations it was
+  not calibrated on, and is the skill in time, in space, or both? Q2: can shallow TDR improve the *deep* SMC,
+  by constraining the top layer of the inversion, and does a synthetic gain carry over to the field? Q3: how much error comes from the TDR-EMI support-volume mismatch?
 
 ## 2. Site and data
 
 - MFC2 site, coordinates in UTM. **[TBD: site description, soil, land use]**
 - **EMI:** GEM-2, six frequencies (425 - 92 775 Hz), HCP at 1.66 m, quadrature in ppm; 7 epochs
   (Aug 2020 - Dec 2021) with strongly unequal point counts (one degraded epoch, 15/12/2020).
-- **TDR:** SoilNet, 24 stations, sensors at 15 and 30 cm, daily series; time-matched to each EMI epoch
-  within +-1 day.
-- **Temperature:** correction to 20 degC with alpha = 0.023 /degC when a temperature source exists.
+- **TDR:** SoilNet, 20 stations with moisture series (coordinates exist for 24), sensors at 15 and 30 cm, daily
+  series; time-matched to each EMI epoch within +-1 day. A station is matched to EMI points within 3 m.
+- **Temperature:** inverted EC is corrected to 20 degC, sigma_20 = sigma / (1 + 0.023 (T - 20)). The TDR files
+  hold no soil temperature, so T is simulated with one value per epoch. The pipeline runs in Section 6 use a
+  seasonal curve from monthly air temperatures at Gioi, damped to 0.25 m (22.6, 15.9, 10.3, 7.6, 14.3, 22.6 and
+  10.3 degC, in epoch order). A second estimate, from hourly air temperature at the weather station near MFC2,
+  gives 22.5, 12.9, 10.0, 10.6, 15.8, 25.5 and 9.3 degC.
+  **[TBD: rerun the pipeline with the second estimate, or with measured soil temperature.]**
+- **Soil properties:** topsoil texture, bulk density, organic carbon and saturated water content at the 20
+  stations, from the public Alento dataset (Romano et al. 2026, doi:10.6084/m9.figshare.31229608).
 - Figure 1: site map (EMI tracks, stations) and epoch timeline over the TDR series. **[TBD]**
 
 ## 3. Method
@@ -76,13 +85,15 @@ needs TDR in both layers, the layer-0 prior (`layer0_prior.py`), is reported for
 
 ### 3.6 Validation
 Held-out splits `by_probe` and `by_time_block`; RMSE in % vol with RSR = RMSE / std(observed)
-(Moriasi et al. 2007); the K = 0 floor (all Waxman-Smits parameters at `lab_p0`) as the skill reference.
+(Moriasi et al. 2007). Two references: the K = 0 floor (all Waxman-Smits parameters at `lab_p0`), and, on
+field data, the **survey mean**, i.e. the mean TDR of the calibration stations at the same epoch and depth. The
+survey mean uses no EMI, so EMI has to beat it to add spatial information.
 On real data, the **leave-30-cm-out** test calibrates and pins with the 15 cm sensors only and predicts
 the 30 cm sensors.
 
 ## 4. Synthetic design
 
-- 1-D transect (5 probe positions) and the real-layout mirror (24 stations, real epoch dates).
+- 1-D transect (5 probe positions) and the real-layout mirror (real station layout and epoch dates).
 - Truth families: uniform-in-depth Waxman-Smits; depth-heterogeneous (a, sigma_w change from horizon 2);
   lens; ramp. **[TBD: conductive and resistive topsoil.]**
 - Scoring against the EC that generated the data (`*_ec_true.npy`) and the noisy theta, per layer, over
@@ -117,38 +128,94 @@ variability uncorrelated with the EMI footprint. Figure 7.
 
 ## 6. Results: MFC2 field data
 
+Set-up of all runs in this section: 2 layers with a fixed interface at 0.225 m, sigma_w and sigma_s free, L-BFGS-B,
+FSlin and CS, 40 ensemble members, 425 Hz dropped, EMI points within 3 m of the stations. The TDR stations are
+split `by_probe` into 10 for calibration and 10 held out. After matching, 95 station-epoch-depth pairs are held
+out (50 at 15 cm, 45 at 30 cm). **[TBD: repeat over several station splits; all numbers below come from one.]**
+
 ### 6.1 Held-out skill (C5)
-**[TBD]** by_probe and by_time_block RMSE (% vol) and RSR per depth vs the K = 0 floor. Figure 8.
+Theta RMSE at the held-out stations (% vol):
 
-### 6.2 Leave-30-cm-out: does pinning help at depth on real data? (C3)
-**[TBD]** 30 cm prediction, pinned vs free. Figure 9.
+| Run | 15 cm | 30 cm | Both |
+| --- | --- | --- | --- |
+| Free, no temperature correction | 8.0 | 9.1 | 8.6 |
+| Free, temperature-corrected | 7.1 | 8.1 | 7.6 |
+| Pinned, no temperature correction | 6.0 | 9.7 | 8.0 |
+| Pinned, temperature-corrected | 6.0 | 8.6 | 7.4 |
+| Survey mean of the calibration stations (no EMI) | | | 4.7 |
 
-### 6.3 Layer design
+No run beats the survey mean. The free run is too wet in the two August epochs and too dry in the other five.
+Temperature correction removes about 1 % vol, and changing the assumed seasonal amplitude by +-30 % moves the
+free-run RMSE only between 7.4 and 7.8. Figure 8.
+
+### 6.2 EC follows moisture over time at a station
+Within each held-out station, temperature-corrected EC and TDR theta are strongly correlated across epochs: the median
+correlation is 0.94 at 15 cm (8 stations) and 0.97 at 30 cm (7 stations). This rests on at most seven epochs per
+station, dominated by the contrast between August and the wetter epochs.
+We then fit ln(theta) against ln(EC) with one slope for all stations and one offset per station, and
+predict each station-epoch from the other epochs. The RMSE is 4.7 % vol at 15 cm (14 stations) and 4.4 % vol at
+30 cm (12 stations), against 6.8 and 6.3 without temperature correction. This needs earlier TDR readings at the
+same station, so it measures monitoring skill, not mapping skill. **[TBD: compare with a TDR-only reference for the
+same task, e.g. the station mean plus the survey anomaly.]**
+
+### 6.3 Why absolute moisture does not transfer between stations
+We predict each station from the others, with the common slope of 6.2 and the site-based temperatures (18 stations at 15 cm,
+15 at 30 cm; RMSE in % vol):
+
+| Predictor | 15 cm | 30 cm |
+| --- | --- | --- |
+| EC, one common offset | 11.9 | 9.7 |
+| EC, offset from topsoil clay | 18.6 | 12.4 |
+| EC, offset from the station's own mean EC | 6.8 | 6.8 |
+| Survey mean of the other stations (no EMI) | 5.1 | 5.2 |
+| Survey mean plus the EC pattern of the survey | 5.1 | 5.1 |
+
+The offsets follow the station's mean EC (r about -0.88) and not topsoil clay, so some stations are always more
+conductive without being wetter in the top 30 cm. Sand, silt, bulk density and organic carbon were also tested and did
+not improve the prediction; saturated water content did so only slightly and only at 15 cm. A stable contrast below the sampled topsoil is a possible cause, not a
+demonstrated one. The EC pattern adds nothing measurable to the survey mean. Figure 9.
+
+### 6.4 Pinning the top layer (C3)
+Pinning layer 0 to the TDR-derived EC, computed with the layer-1 Waxman-Smits parameters, lowers the held-out RMSE at 15 cm
+(8.0 to 6.0 % vol without temperature correction, 7.1 to 6.0 with it), but not at 30 cm (9.1 to 9.7, and 8.1 to
+8.6). The deep-layer gain seen on the synthetic lens is therefore not confirmed here. The 15 cm gain is not evidence for EMI,
+because the pinned layer is interpolated from TDR.
+These runs calibrate on both depths. **[TBD: the leave-30-cm-out test, calibrated and pinned with 15 cm only.]**
+
+### 6.5 Layer design
 **[TBD]** interface depth (0.15 / 0.225 / 0.30 m) and 2 vs 3 layers, scored by held-out RMSE.
 
-### 6.4 Maps and time series
-**[TBD]** theta maps per epoch with uncertainty; EMI-derived vs TDR series at the stations. Figure 10.
+### 6.6 Maps of EC change
+Absolute theta maps are not shown, given 6.1 and 6.3. **[TBD]** maps of temperature-corrected EC change between
+epochs, with uncertainty, and EMI-derived vs TDR series at the stations. Figure 10.
 
 ## 7. Discussion
 
-- When are shallow sensors worth integrating, and what they cannot fix (uncalibrated deep petrophysics).
+- When are shallow sensors worth integrating, and what they cannot fix (uncalibrated deep petrophysics). The
+  synthetic lens favours pinning; the field data do not show the deep-layer gain (6.4).
+- **Time versus space.** At MFC2, EC carries the moisture signal in time (6.2) but its spatial pattern is dominated
+  by stable differences unrelated to 0-30 cm moisture (6.3). One Waxman-Smits curve per layer mixes the two, which
+  gives the wet bias in August and the dry bias in the wetter epochs. The usable product is change relative to a reference state;
+  absolute mapping needs a covariate for the stable contrast, and topsoil clay is not one here.
 - **Support-volume mismatch.** The TDR area of influence is far smaller than the EMI footprint, so each
   calibration pair carries a representativeness error: small-scale moisture variability seen by the probe
   but averaged out by EMI, plus the vertical mismatch between a 15 cm point and a 0-0.225 m layer. This
   error is not reduced by more ensemble members or a better inversion; it sets a floor on the calibration
   RMSE and can bias the fitted Waxman-Smits parameters. Quantified in 5.5 and 6.x. **[TBD]**
 - More coil geometries (VCP, heights) are the physical route to depth information; frequency alone is not.
-- Limits: static Waxman-Smits over two years, one site, synthetic truth shares the model family.
+- Limits: static Waxman-Smits over two years, one site, at most 20 stations, one station split, simulated soil
+  temperature, synthetic truth shares the model family.
 
 ## 8. Conclusions
 **[TBD]**
 
 ## Code and data availability
-Code: this repository. Field data: **[TBD]**.
+Code: this repository. Field data: Alento Observatory dataset, doi:10.6084/m9.figshare.31229608 (soil properties and
+weather used here; **[TBD: confirm that its EMI and TDR files are the versions used]**).
 
 ## References
 Loiseau et al. (2026); Waxman & Smits (1968); McNeill (1980); Gaspari & Cohn (1999); Moriasi et al. (2007);
-McLachlan et al. (EMagPy). **[TBD: complete]**
+McLachlan et al. (EMagPy); Romano et al. (2026, Alento Observatory dataset). **[TBD: complete]**
 
 ---
 
@@ -158,7 +225,7 @@ McLachlan et al. (EMagPy). **[TBD: complete]**
 | --- | --- | --- |
 | C1 top layer not identifiable | E1 `diagnose_identifiability.py` | done |
 | C2 accuracy + stacking | E2 hyp1/hyp2 on mirrors | partial (other analysis under way) |
-| C3 pinning helps deep layer | E3 `paper_e3_topsoil_pin.py`; real leave-30-cm-out | driver added; runs pending |
+| C3 pinning helps deep layer | E3 `paper_e3_topsoil_pin.py`; real leave-30-cm-out | field: no gain at 30 cm (6.4), leave-30-cm-out pending; synthetic: see PR 5 |
 | C4 limit without deep TDR | E4 surface vs full, detuned prior | earlier 1-D runs; repeats pending |
-| C5 real held-out skill | E5 real runs on HEAD | to run on Ben's machine |
+| C5 real held-out skill | E5 real runs, `by_probe` | first runs done (6.1-6.4); repeat splits, site-based temperature. Scripts for 6.2-6.3 are not in the repository yet |
 | C6 support-volume mismatch | E6 generator options + `window_m` sweep | missing |
