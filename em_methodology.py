@@ -2039,6 +2039,20 @@ class LocalizedHorizonWaxmanSmitsParams:
     target_y: np.ndarray | None = None
 
 
+def best_ranked_fit(fits: Sequence[PetroFit]) -> PetroFit:
+    """
+    The member with the lowest RMSE (the rank-1 member of Step 3).
+
+    ``calibrate_petrophysical_relationship`` returns the fits in ensemble order,
+    NOT sorted by RMSE, so ``fits[0]`` is only member 0. Fits with a NaN RMSE (no
+    calibrated horizon) are never preferred; if all are NaN, the first is returned.
+    """
+    if not len(fits):
+        raise ValueError("best_ranked_fit: no fits given")
+    rmse = np.array([f.rmse for f in fits], dtype=float)
+    return fits[int(np.argmin(np.where(np.isnan(rmse), np.inf, rmse)))]
+
+
 @dataclass
 class LocalizedPetroFit:
     """

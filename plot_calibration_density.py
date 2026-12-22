@@ -531,7 +531,7 @@ def plot_ws_params_xz(
     ----------
     horizon_fits : sequence of em_methodology.LocalizedHorizonWaxmanSmitsParams
         ``LocalizedPetroFit.horizon_fits`` for ONE ensemble member (e.g.
-        ``fits_step2_localized[0].horizon_fits`` -- the rank-1 member).
+        ``_best_localized.horizon_fits`` -- the rank-1 member).
         All horizons must share the same ``target_x``/``target_indices``
         (true by construction -- ``calibrate_petrophysical_relationship_
         localized`` computes ``target_x_all`` once, before the per-horizon
@@ -728,7 +728,7 @@ def plot_ws_params_xy(
     ----------
     horizon_fits : sequence of em_methodology.LocalizedHorizonWaxmanSmitsParams
         Same object as passed to ``plot_ws_params_xz`` -- typically
-        ``fits_step2_localized[0].horizon_fits`` (the rank-1 member). All
+        ``_best_localized.horizon_fits`` (the rank-1 member). All
         horizons must share the same ``target_x``/``target_y`` (true by
         construction, see ``plot_ws_params_xz``'s docstring).
     output_dir : str

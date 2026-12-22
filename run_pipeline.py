@@ -4781,7 +4781,8 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 reporter.log(f"[STEP 2]   Horizon {_hz}: {_count} sensor-epoch pairs")
 
         # Per-horizon WS parameters for the best-ranked fit
-        _best = fits_step2[0]
+        # (fits_step2 is in ensemble order, not sorted by RMSE)
+        _best = EMmethod.best_ranked_fit(fits_step2)
         _hz_rows = {}
         for _hz in _best.horizon_fits:
             if _hz.is_calibrated:
@@ -4823,7 +4824,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         reporter.args_table("Step 2 — Ensemble Waxman-Smits parameter statistics (all members)", _ws_table)
 
         step2.plot_ws_parameter_histograms(
-            fits=fits_step2, best_fit=fits_step2[0], depths0=DEPTHS0, lab_p0=LAB_P0,
+            fits=fits_step2, best_fit=_best, depths0=DEPTHS0, lab_p0=LAB_P0,
             output_path=os.path.join(OUTPUT_DIR, "ws_parameter_histograms.png"),
             ws_bounds=WS_BOUNDS_OVERRIDE,
         )
@@ -4874,7 +4875,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
         # tuning decision (step2.run_bandwidth_sweep's own docstring: run it
         # against a single reference model, not the full ensemble), so it is
         # evaluated once against the rank-1 (best-RMSE) Step 2 ensemble
-        # member (fits_step2[0].model_index) rather than per ensemble
+        # member (_best.model_index) rather than per ensemble
         # member. The recommended bandwidth then becomes
         # WS_LOCALIZED_BANDWIDTH for the diagnostic sibling call below,
         # overriding any fixed ws_localized_bandwidth in the scenario.
@@ -4884,13 +4885,13 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 "Step 2 LOCALIZED SWEEP",
                 "Bandwidth (c) selection via leave-one-probe-out CV",
             )
-            _sweep_ref_idx = fits_step2[0].model_index
+            _sweep_ref_idx = _best.model_index
             reporter.log(
                 f"[STEP 2 LOCALIZED SWEEP] ws_localized_bandwidth_sweep="
                 f"{list(WS_LOCALIZED_BANDWIDTH_SWEEP)} set -- evaluating candidate "
                 f"bandwidth(s) via leave-one-probe-out CV against the rank-1 "
                 f"ensemble member (model_index={_sweep_ref_idx}, "
-                f"RMSE={fits_step2[0].rmse:.5f} m³/m³) "
+                f"RMSE={_best.rmse:.5f} m³/m³) "
                 f"({'2-D Euclidean (x, y)' if _localized_y is not None else '1-D along-transect (x)'} distance)."
             )
             try:
@@ -4988,7 +4989,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                     fixed_params=WS_FIXED_PARAMS,
                     lab_p0=LAB_P0,
                     theta_obs_std=_theta_obs_std_step2,
-                    global_fit=fits_step2[0],
+                    global_fit=_best,
                     sensor_ids=sample_sensor_ids,
                     ws_bounds=WS_BOUNDS_OVERRIDE,
                 )
@@ -5006,12 +5007,12 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                     bandwidth=WS_LOCALIZED_BANDWIDTH,
                     output_dir=OUTPUT_DIR,
                 )
+                _best_localized = next(f for f in fits_step2_localized
+                                       if f.model_index == _best.model_index)
                 _calib_probe_x = np.array([r.probe_x for r in CALIB_POSITION_RESULTS])
                 # run_petro_localized returns a list of LocalizedPetroFit, one
-                # per ensemble member (symmetric with fits_step2) -- [0] is the
-                # rank-1 member, matching global_fit=fits_step2[0] passed in
-                # above. NOT a single LocalizedPetroFit with its own
-                # .horizon_fits directly.
+                # per ensemble member, in ensemble order like fits_step2: take
+                # the rank-1 member, matching global_fit=_best above.
                 #
                 # One combined XZ-style figure (horizon = depth axis) rather
                 # than one flat XY scatter per horizon -- directly comparable
@@ -5021,7 +5022,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 # used.
                 # (2-D mode: the Waxman-Smits maps are maps/*_ws_L<layer>.png, see unified_maps.py)
                 if mode != "2d": pcd.plot_ws_params_xz(
-                    horizon_fits=fits_step2_localized[0].horizon_fits,
+                    horizon_fits=_best_localized.horizon_fits,
                     depths0=EFFECTIVE_DEPTHS0,
                     output_dir=OUTPUT_DIR,
                     probe_x=_calib_probe_x,
@@ -5044,7 +5045,7 @@ def main(cfg: "ScenarioConfig | None" = None, mode: str = "1d",
                 # would just collapse to a line.
                 if False:                  # replaced by unified_maps (maps/*_ws_L<layer>.png)
                     pcd.plot_ws_params_xy(
-                        horizon_fits=fits_step2_localized[0].horizon_fits,
+                        horizon_fits=_best_localized.horizon_fits,
                         output_dir=OUTPUT_DIR,
                         probe_x=_calib_probe_x,
                         probe_y=np.array([r.probe_y for r in CALIB_POSITION_RESULTS]),
