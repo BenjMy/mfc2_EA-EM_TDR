@@ -975,9 +975,11 @@ def _extract_ec_for_plots(
     sample_positions: Sequence[int],
     sample_times: Sequence[int],
     probe_layer_indices: Sequence[int] | None,
+    member: int = 0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Extract matched (σ_b, layer) pairs for the best ensemble member (index 0),
+    Extract matched (σ_b, layer) pairs for ensemble member ``member`` (pass the
+    ``model_index`` of the fit being plotted),
     mirroring the routing logic inside
     ``EMmethod.calibrate_petrophysical_relationship`` exactly so the plotted
     points correspond to what was actually fitted.
@@ -992,7 +994,7 @@ def _extract_ec_for_plots(
     ec_extracted : np.ndarray, shape (n_calibration_samples,)
         Flat σ_b values in the same order as ``best_fit.observed_theta``.
     spatial_profile : np.ndarray, shape (num_measured_points, num_layers)
-        Time-averaged (or single-time) EC for the best ensemble member —
+        Time-averaged (or single-time) EC for that ensemble member —
         used for the dual-depth profile plot.
     kept_indices : np.ndarray, shape (n_calibration_samples,)
         Index into the ORIGINAL ``sample_positions``/``sample_times``/
@@ -1009,13 +1011,13 @@ def _extract_ec_for_plots(
     timelapse = models.ndim == 4
 
     if timelapse:
-        # best member: (n_time, num_measured_points, num_layers)
-        best_member = models[0]
+        # (n_time, num_measured_points, num_layers)
+        best_member = models[member]
         # Spatial profile for depth plot: mean across time steps
         spatial_profile = best_member.mean(axis=0)   # (num_measured_points, num_layers)
         num_layers = models.shape[3]
     else:
-        best_member = models[0]                       # (num_measured_points, num_layers)
+        best_member = models[member]                  # (num_measured_points, num_layers)
         spatial_profile = best_member
         num_layers = models.shape[2]
 
@@ -1166,7 +1168,7 @@ def run_petro(
     print(f"[STEP 2] Completed parameter extraction for {len(fits)} ensemble members.")
 
     # Print per-horizon Waxman-Smits parameters for the best-ranked fit
-    best_fit = fits[0]
+    best_fit = EMmethod.best_ranked_fit(fits)
     print("[STEP 2] Best-fit Waxman-Smits parameters per horizon:")
     for hz in best_fit.horizon_fits:
         print(
@@ -1187,6 +1189,7 @@ def run_petro(
             sample_positions=sample_positions,
             sample_times=sample_times,
             probe_layer_indices=probe_layer_indices,
+            member=best_fit.model_index,
         )
 
         plot_petrophysical_calibration(
@@ -1287,8 +1290,8 @@ def plot_petrophysical_calibration_localized_overlay(
         The global (un-localized) fit — same object passed to
         ``plot_petrophysical_calibration``.
     localized_fit : EMmethod.LocalizedPetroFit
-        Typically the same-ranked ensemble member's localized fit (e.g.
-        ``fits_step2_localized[0]`` alongside ``fits_step2[0]``).
+        The localized fit of the same ensemble member as ``petro_fit``
+        (same ``model_index``).
     probe_x_coords : sequence of float
         Each probe's x-coordinate, in the SAME order/convention as
         ``probe_layer_indices`` above — e.g. what ``run_petro_localized``
@@ -1491,8 +1494,8 @@ def run_petro_localized(
         point in ``point_x_coords``.
     global_fit : EMmethod.PetroFit, optional
         The un-localized fit for the SAME ensemble member (typically
-        ``fits_step2[0]``, i.e. the rank-1 member also used as
-        ``best_fit`` here). When given, additionally generates
+        ``best_ranked_fit(fits_step2)``, the rank-1 member; the plots here
+        show the localized fit of that same member). When given, additionally generates
         ``petro_calibration_localized_overlay.png`` via
         ``plot_petrophysical_calibration_localized_overlay`` — each
         probe's own local WS curve overlaid on the single global curve, in
@@ -1553,7 +1556,9 @@ def run_petro_localized(
     print(f"[STEP 2 LOCALIZED] Completed localized parameter extraction for "
           f"{len(fits)} ensemble members.")
 
-    best_fit = fits[0]
+    # Plots show the same member as global_fit (member 0 when it is not passed)
+    _member = 0 if global_fit is None else global_fit.model_index
+    best_fit = next(f for f in fits if f.model_index == _member)
     print("[STEP 2 LOCALIZED] Best-fit sigma_s(x) range per horizon "
           "(over calibrated targets only):")
     for hz in best_fit.horizon_fits:
@@ -1631,6 +1636,7 @@ def run_petro_localized(
                 sample_positions=sample_positions,
                 sample_times=sample_times,
                 probe_layer_indices=probe_layer_indices,
+                member=global_fit.model_index,
             )
             # BUGFIX: ec_extracted/global_fit.observed_theta are routed to
             # HORIZON order AND have any non-finite-EC observation dropped
@@ -1675,7 +1681,7 @@ def run_petro_localized(
         else:
             print(
                 "[STEP 2 LOCALIZED] global_fit not passed -- skipping "
-                "petro_calibration_localized_overlay.png (pass fits_step2[0] "
+                "petro_calibration_localized_overlay.png (pass the best-ranked global fit "
                 "as global_fit to enable it)."
             )
 

@@ -186,8 +186,31 @@ These runs calibrate on both depths. **[TBD: the leave-30-cm-out test, calibrate
 **[TBD]** interface depth (0.15 / 0.225 / 0.30 m) and 2 vs 3 layers, scored by held-out RMSE.
 
 ### 6.6 Maps of EC change
-Absolute theta maps are not shown, given 6.1 and 6.3. **[TBD]** maps of temperature-corrected EC change between
-epochs, with uncertainty, and EMI-derived vs TDR series at the stations. Figure 10.
+Absolute theta maps are not shown, given 6.1 and 6.3. Figure 10 shows instead the ratio of temperature-corrected EC to
+the first epoch (4 Aug 2020), on EMI points thinned to 5 m cells and with the site-based temperatures. The ensemble has
+40 members and the calibration stations select a stack of one member (K = 1; CS, alpha = 0.001). The two layers of this member
+have the same EC within 0.5 %, so the maps show the change in bulk EC and say nothing about its depth.
+
+| Epoch | Median ratio | 5th-95th percentile over points | Points |
+| --- | --- | --- | --- |
+| 29 Oct 2020 | 1.96 | 1.49-2.68 | 676 |
+| 15 Dec 2020 | 2.05 | 1.54-2.81 | 790 |
+| 5 Feb 2021 | 1.98 | 1.46-2.70 | 704 |
+| 30 Apr 2021 | 1.72 | 1.24-2.29 | 496 |
+| 5 Aug 2021 | 1.04 | 0.81-1.45 | 681 |
+| 16 Dec 2021 | 1.95 | 1.40-2.62 | 715 |
+
+EC roughly doubles from August to the wet season and is back near its starting level one year later, as expected if it
+follows moisture (6.2). The best FSlin member gives similar medians: within 6 % of these
+values in the lower layer and within 10 % in the top layer. The size of the change depends on the temperature correction: without it, the medians of the wetter epochs
+would be about 1.4 to 1.55. Only 496 to 790 of the 2959 points have EC in both epochs of a pair, and they lie in the western and
+southern parts of the surveyed area. Theta from this run has an RMSE of 8.0 % vol at the held-out stations, in line with 6.1.
+**[TBD: uncertainty of the ratio across members; EMI-derived vs TDR series at the stations.]**
+
+![Figure 10](figures/fig10_bulk_ec_change.png)
+
+*Figure 10. Bulk EC at 20 degC relative to 4 August 2020, at the points with data in both epochs. Soil temperature is
+simulated from on-site air temperature.*
 
 ## 7. Discussion
 
@@ -227,5 +250,5 @@ McLachlan et al. (EMagPy); Romano et al. (2026, Alento Observatory dataset). **[
 | C2 accuracy + stacking | E2 hyp1/hyp2 on mirrors | partial (other analysis under way) |
 | C3 pinning helps deep layer | E3 `paper_e3_topsoil_pin.py`; real leave-30-cm-out | field: no gain at 30 cm (6.4), leave-30-cm-out pending; synthetic: see PR 5 |
 | C4 limit without deep TDR | E4 surface vs full, detuned prior | earlier 1-D runs; repeats pending |
-| C5 real held-out skill | E5 real runs, `by_probe` | first runs done (6.1-6.4); repeat splits, site-based temperature. Scripts for 6.2-6.3 are not in the repository yet |
+| C5 real held-out skill | E5 real runs, `by_probe` | first runs and EC change maps done (6.1-6.4, 6.6); repeat splits, site-based temperature. Scripts for 6.2-6.3 are not in the repository yet |
 | C6 support-volume mismatch | E6 generator options + `window_m` sweep | missing |
