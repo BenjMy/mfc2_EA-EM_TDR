@@ -20,7 +20,8 @@ whether pinning that layer to an EC derived from shallow TDR improves the deeper
 twin with known truth and on the MFC2 field dataset (7 EMI epochs, 20 TDR stations at 15 and 30 cm),
 and we quantify the error added by the mismatch between the TDR and EMI support volumes. In the field, EC
 follows moisture closely over time at each station, but stable station-to-station differences in EC, not
-explained by topsoil clay, prevent one calibration per layer from mapping absolute moisture between stations.
+explained by topsoil clay, prevent one calibration per layer from mapping absolute moisture between stations. At stations with
+earlier TDR data, a simple water store driven by rain predicts the moisture change at least as well as EC does.
 
 ## 1. Introduction
 
@@ -165,8 +166,7 @@ per station, dominated by the contrast between August and the wetter epochs.
 We then fit ln(theta) against ln(EC) with one slope for all stations and one offset per station, and
 predict each station-epoch from the other epochs. The RMSE is 4.7 % vol at 15 cm (14 stations) and 4.4 % vol at
 30 cm (12 stations), against 6.8 and 6.3 without temperature correction. This needs earlier TDR readings at the
-same station, so it measures monitoring skill, not mapping skill. **[TBD: compare with a TDR-only reference for the
-same task, e.g. the station mean plus the survey anomaly.]**
+same station, so it measures monitoring skill, not mapping skill. Section 6.7 compares it with references that use no EMI.
 
 ### 6.3 Why absolute moisture does not transfer between stations
 We predict each station from the others, with the common slope of 6.2 and the site-based temperatures (18 stations at 15 cm,
@@ -191,10 +191,65 @@ Pinning layer 0 to the TDR-derived EC, computed with the layer-1 Waxman-Smits pa
 splits, by 0.6 % vol in the median (0.9 without temperature correction). The deep-layer gain seen on the synthetic lens
 is therefore not confirmed here; the field data show a small loss. The 15 cm gain is not evidence for EMI, because the
 pinned layer is interpolated from TDR, and even there the pinned run beats the survey mean in only 11 of 100 splits.
-These runs calibrate on both depths. **[TBD: the leave-30-cm-out test, calibrated and pinned with 15 cm only.]**
+These runs calibrate on both depths.
+
+We also test the free and the pinned run without any 30 cm sensor. Waxman-Smits is calibrated on the 15 cm sensors only and used in both
+layers, and 30 cm theta is predicted at the held-out stations of the same 100 splits. For the pinned run the same calibration gives the
+layer-0 EC. A pinned layer 0 fits the 15 cm sensors almost by construction, so they cannot rank the pinned members; we use the
+pinned member that matches the best free one. RMSE in % vol, temperature-corrected:
+
+| Prediction of 30 cm theta | Median (5th-95th percentile) |
+| --- | --- |
+| EMI, calibrated on 15 and 30 cm (6.1) | 7.1 (5.6-8.7) |
+| EMI, calibrated on 15 cm only | 7.1 (5.5-8.6) |
+| EMI, calibrated and pinned on 15 cm only | 7.9 (6.2-9.6) |
+| EMI, not calibrated (prior Waxman-Smits) | 9.3 (7.8-10.9) |
+| Survey mean of the 15 cm calibration sensors (no EMI) | 5.1 (4.2-5.9) |
+| Survey mean of the 30 cm calibration sensors (no EMI) | 5.5 (4.5-6.7) |
+
+Leaving out the 30 cm sensors costs nothing: the paired difference has a median of -0.01 % vol (-0.6 to +0.2). This does not
+show that EMI resolves 30 cm. In 90 of 100 splits the calibration on both depths (6.1) selects a single CS member, whose two layers have the same EC within
+1 %, so the 15 cm relation can only transfer. The mean of the 15 cm sensors predicts 30 cm better than EMI in all 100 splits.
+
+Pinning with the 15 cm sensors only makes 30 cm worse in 99 of 100 splits, by 0.6 % vol in the median. This is not only an effect of
+interpolating the pin between stations: at the calibration stations, where the 15 cm reading is measured on the spot and the 30 cm reading is kept
+aside, pinning raises the RMSE in all 100 splits (8.1 against 7.4 % vol). Averaging all pinned members gives 8.3 % vol at the held-out stations, and
+pinning with the prior Waxman-Smits parameters 9.9. The field data therefore do not support C3, with or without 30 cm sensors in the calibration.
 
 ### 6.5 Layer design
-**[TBD]** interface depth (0.15 / 0.225 / 0.30 m) and 2 vs 3 layers, scored by held-out RMSE.
+We repeat the free inversion with other layer designs and one other solver. To limit the cost, these runs invert only the EMI point
+nearest to each station and those within 0.3 m of it. This leaves 19 stations and 238 station-epoch-depth values, so the baseline is
+repeated on the same points. Theta RMSE at the held-out stations (% vol, temperature-corrected), median and
+5th-95th percentile over 100 station splits; the last column is the median difference with the baseline on the same split:
+
+| Design (interfaces) | Members | 15 cm | 30 cm | Both | Difference |
+| --- | --- | --- | --- | --- | --- |
+| 2 layers, 0.225 m (baseline) | 40 | 8.5 | 7.3 | 7.9 (6.8-8.9) | |
+| 2 layers, 0.15 m | 40 | 8.4 | 7.3 | 7.8 (6.8-8.8) | -0.07 |
+| 2 layers, 0.30 m | 40 | 8.5 | 7.3 | 7.9 (6.8-8.9) | 0.00 |
+| 3 layers, 0.225 and 0.6 m | 80 | 8.5 | 7.3 | 7.9 (6.8-9.0) | 0.00 |
+| 4 layers, 0.3, 0.6 and 1.0 m | 160 | 8.5 | 7.3 | 7.9 (6.8-9.1) | 0.00 |
+| 2 layers, 0.225 m, MCMC | 2 | 8.7 | 7.3 | 8.0 (7.0-9.3) | +0.15 |
+| Survey mean of the calibration stations (no EMI) | | | | 5.2 (4.1-6.0) | |
+
+The survey mean here uses every calibration sensor, also those without a matched EC value, so it differs slightly from 6.1.
+
+Neither the number of layers nor the interface depth changes the result, and no design beats the survey mean in any split. This is
+expected when the data do not resolve the layers: over all members, the median EC (at 20 degC) of the two baseline layers is 63 and 72 mS/m,
+and in the 3- and 4-layer runs the medians of the two layers that hold the sensors differ by 6 % or less. The test therefore
+cannot tell which design is right; it only shows that, among these designs, the choice is not what limits the field error. We keep two layers. With
+an interface at 0.15 m both sensors fall in the lower layer, so that design does not separate the depths.
+
+Three runs with a free interface depth do not improve the result reliably. With sigma_w and sigma_s calibrated, the held-out RMSE on the same
+splits is 8.6 (7.6-9.7) for 2 layers with L-BFGS-B, 12.5 (11.3-13.7) for 2 layers with MCMC and 9.2 (8.1-26.9) for 3 layers with L-BFGS-B.
+Calibrating m as well lowers the first to 7.4 (6.2-8.6), below the baseline, but raises the other two to 18 and 42; the survey mean is
+still better in 99 of 100 splits. The inverted soil is also not credible: the median top-layer EC (at 20 degC) falls to 0.3-2.6 mS/m, and the first
+interface moves to 0.33-0.42 m, below both sensors. A single coil spacing gives no control on a shallow interface, so we keep it fixed.
+
+Three further tests use the same points. With 2, 3 or 4 layers and fixed interfaces, calibrating sigma_w and sigma_s is best (7.9), against 9.8 with no free
+parameter, 8.4 with sigma_s and m, and 8.7 with all four. The 2-layer baseline gives nearly the same RMSE for every validation split
+(7.5-7.9), and 7.6 when it is scored on its own calibration data, so overfitting does not explain the field error. A calibration that
+varies in space (kernel radius 1-60 m) lowers the RMSE by 0.1 at most.
 
 ### 6.6 Maps of EC change
 Absolute theta maps are not shown, given 6.1 and 6.3. Figure 10 shows instead the ratio of temperature-corrected EC to
@@ -223,14 +278,53 @@ southern parts of the surveyed area. Theta from this run has an RMSE of 6.9 % vo
 *Figure 10. Bulk EC at 20 degC relative to 4 August 2020, at the points with data in both epochs. Soil temperature is
 simulated from on-site air temperature.*
 
+### 6.7 What EC change adds to rain and TDR history
+Section 6.2 predicts single station-epochs. Here we leave out all TDR of one epoch in turn and predict it at the stations that have
+at least three other epochs (146 station-epoch-depth values, both depths together). Each method starts from the station's mean over its other
+epochs and adds a change, scaled with one slope per depth fitted on the other six epochs, except the last three rows of the
+table, which take the change directly from TDR or from the water balance. Rain and reference evapotranspiration
+(ET0) come from the weather station used for soil temperature. Theta RMSE in % vol (Figure 11):
+
+| Change taken from | TDR used | All 7 epochs | 5 wetter | 2 August |
+| --- | --- | --- | --- | --- |
+| None (station mean) | other epochs | 10.3 | 8.0 | 13.5 |
+| EC of the station | other epochs | 4.7 | 5.0 | 3.9 |
+| EC averaged over the other stations | other epochs | 3.5 | 3.6 | 3.5 |
+| Rain, weighted recent rain minus ET0 | other epochs | 7.9 | 9.5 | 3.7 |
+| Rain, simple water store | other epochs | 3.0 | 3.1 | 2.8 |
+| Simple water store and field EC | other epochs | 3.2 | 3.4 | 2.9 |
+| TDR of the other stations on the same day | other epochs, other stations that day | 3.8 | 3.2 | 4.6 |
+| Usual theta at that date | also daily, 2016 to Aug 2020 | 2.5 | 2.7 | 2.1 |
+| Rain, water balance fitted per sensor | also daily, 2016 to Aug 2020 | 1.7 | 1.4 | 2.1 |
+
+The field-averaged EC change predicts better than the change at the station itself, so the useful signal is the change of
+the whole field and not its spatial detail. Rain gives that change at least as well. A water store filled by rain, emptied
+by ET0 in proportion to its content and capped at its capacity has a lower RMSE than EC in 5 of 7 epochs, with the same TDR data. Its capacity is chosen
+without the predicted epoch; it is 300 mm in all cases, the largest value tested, and a fixed 100 mm gives 3.3 % vol. We added this
+store after the weighted-rain index had failed; that index has no upper limit and keeps rising in winter when the soil is already wet.
+With the daily record before the first survey, the usual theta at the same date (+-15 days) and a six-parameter water balance both do better
+than EC. Adding EC to the store or to the water balance (2.1 % vol) does not lower the error.
+
+With seven epochs, two of them in August, the small differences are uncertain: resampling the epochs gives a 5-95 % range of -0.8 to
+-0.2 % vol for the store minus field EC. The test covers only stations with TDR history. It does not show what EC adds
+where there are no sensors, and 6.3 found no usable spatial pattern in EC.
+
+![Figure 11](figures/fig11_rain_vs_emi.png)
+
+*Figure 11. Theta RMSE for an epoch without TDR, at stations known from other epochs. Lines: all seven epochs. Dots: single
+epochs, open for the two August ones.*
+
 ## 7. Discussion
 
 - When are shallow sensors worth integrating, and what they cannot fix (uncalibrated deep petrophysics). The
   synthetic lens favours pinning; in the field it makes the deeper layer slightly worse (6.4).
 - **Time versus space.** At MFC2, EC carries the moisture signal in time (6.2) but its spatial pattern is dominated
   by stable differences unrelated to 0-30 cm moisture (6.3). One Waxman-Smits curve per layer mixes the two, which
-  gives the wet bias in August and the dry bias in the wetter epochs. The usable product is change relative to a reference state;
+  gives the wet bias in August and the dry bias in the wetter epochs. What EMI measures here is change relative to a reference state;
   absolute mapping needs a covariate for the stable contrast, and topsoil clay is not one here.
+- **Added value of EMI.** At stations with TDR history, rain predicts the change in moisture as well as EC or better (6.7).
+  EMI would have to show its value where there are no sensors, or through spatial differences in the change; neither
+  is demonstrated here.
 - **Support-volume mismatch.** The TDR area of influence is far smaller than the EMI footprint, so each
   calibration pair carries a representativeness error: small-scale moisture variability seen by the probe
   but averaged out by EMI, plus the vertical mismatch between a 15 cm point and a 0-0.225 m layer. This
@@ -259,7 +353,7 @@ McLachlan et al. (EMagPy); Romano et al. (2026, Alento Observatory dataset). **[
 | --- | --- | --- |
 | C1 top layer not identifiable | E1 `diagnose_identifiability.py` | done |
 | C2 accuracy + stacking | E2 hyp1/hyp2 on mirrors | partial (other analysis under way) |
-| C3 pinning helps deep layer | E3 `paper_e3_topsoil_pin.py`; real leave-30-cm-out | field: small loss at 30 cm in 100 of 100 splits (6.4), leave-30-cm-out pending; synthetic: see PR 5 |
+| C3 pinning helps deep layer | E3 `paper_e3_topsoil_pin.py`; real leave-30-cm-out | field: small loss at 30 cm in 100 of 100 splits, and in 99 of 100 when calibrated and pinned with 15 cm only (6.4): not supported in the field; synthetic: see PR 5 |
 | C4 limit without deep TDR | E4 surface vs full, detuned prior | earlier 1-D runs; repeats pending |
-| C5 real held-out skill | E5 real runs, `by_probe` | first runs and EC change maps done (6.1-6.4, 6.6); repeated over 100 splits. Scripts for 6.2-6.3 and the splits are not in the repository yet |
+| C5 real held-out skill | E5 real runs, `by_probe` | first runs, EC change maps and the comparison with rain done (6.1-6.7); repeated over 100 splits. Scripts for 6.2-6.5, 6.7 and the splits are not in the repository yet |
 | C6 support-volume mismatch | E6 generator options + `window_m` sweep | missing |
