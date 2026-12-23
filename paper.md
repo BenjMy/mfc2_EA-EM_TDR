@@ -193,21 +193,28 @@ is therefore not confirmed here; the field data show a small loss. The 15 cm gai
 pinned layer is interpolated from TDR, and even there the pinned run beats the survey mean in only 11 of 100 splits.
 These runs calibrate on both depths.
 
-We also test the free run without any 30 cm sensor. Waxman-Smits is calibrated on the 15 cm sensors only and used in both
-layers, and 30 cm theta is predicted at the held-out stations of the same 100 splits (temperature-corrected, RMSE in % vol):
+We also test the free and the pinned run without any 30 cm sensor. Waxman-Smits is calibrated on the 15 cm sensors only and used in both
+layers, and 30 cm theta is predicted at the held-out stations of the same 100 splits. For the pinned run the same calibration gives the
+layer-0 EC. A pinned layer 0 fits the 15 cm sensors almost by construction, so they cannot rank the pinned members; we use the
+pinned member that matches the best free one. RMSE in % vol, temperature-corrected:
 
 | Prediction of 30 cm theta | Median (5th-95th percentile) |
 | --- | --- |
 | EMI, calibrated on 15 and 30 cm (6.1) | 7.1 (5.6-8.7) |
 | EMI, calibrated on 15 cm only | 7.1 (5.5-8.6) |
+| EMI, calibrated and pinned on 15 cm only | 7.9 (6.2-9.6) |
 | EMI, not calibrated (prior Waxman-Smits) | 9.3 (7.8-10.9) |
-| Survey mean of the 15 cm calibration sensors (no EMI) | 5.0 (4.1-5.9) |
-| Survey mean of the 30 cm calibration sensors (no EMI) | 5.2 (4.5-6.5) |
+| Survey mean of the 15 cm calibration sensors (no EMI) | 5.1 (4.2-5.9) |
+| Survey mean of the 30 cm calibration sensors (no EMI) | 5.5 (4.5-6.7) |
 
 Leaving out the 30 cm sensors costs nothing: the paired difference has a median of -0.01 % vol (-0.6 to +0.2). This does not
 show that EMI resolves 30 cm. In 90 of 100 splits the calibration on both depths (6.1) selects a single CS member, whose two layers have the same EC within
-1 %, so the 15 cm relation can only transfer. The mean of the 15 cm sensors predicts 30 cm better than EMI in all 100 splits. Pinning layer 0
-with the 15 cm sensors only was not tested. **[TBD: that run, which is the direct field test of C3.]**
+1 %, so the 15 cm relation can only transfer. The mean of the 15 cm sensors predicts 30 cm better than EMI in all 100 splits.
+
+Pinning with the 15 cm sensors only makes 30 cm worse in 99 of 100 splits, by 0.6 % vol in the median. This is not only an effect of
+interpolating the pin between stations: at the calibration stations, where the 15 cm reading is measured on the spot and the 30 cm reading is kept
+aside, pinning raises the RMSE in all 100 splits (8.1 against 7.4 % vol). Averaging all pinned members gives 8.3 % vol at the held-out stations, and
+pinning with the prior Waxman-Smits parameters 9.9. The field data therefore do not support C3, with or without 30 cm sensors in the calibration.
 
 ### 6.5 Layer design
 We repeat the free inversion with other layer designs and one other solver. To limit the cost, these runs invert only the EMI point
@@ -224,6 +231,8 @@ repeated on the same points. Theta RMSE at the held-out stations (% vol, tempera
 | 4 layers, 0.3, 0.6 and 1.0 m | 160 | 8.5 | 7.3 | 7.9 (6.8-9.1) | 0.00 |
 | 2 layers, 0.225 m, MCMC | 2 | 8.7 | 7.3 | 8.0 (7.0-9.3) | +0.15 |
 | Survey mean of the calibration stations (no EMI) | | | | 5.2 (4.1-6.0) | |
+
+The survey mean here uses every calibration sensor, also those without a matched EC value, so it differs slightly from 6.1.
 
 Neither the number of layers nor the interface depth changes the result, and no design beats the survey mean in any split. This is
 expected when the data do not resolve the layers: over all members, the median EC (at 20 degC) of the two baseline layers is 63 and 72 mS/m,
@@ -336,7 +345,7 @@ McLachlan et al. (EMagPy); Romano et al. (2026, Alento Observatory dataset). **[
 | --- | --- | --- |
 | C1 top layer not identifiable | E1 `diagnose_identifiability.py` | done |
 | C2 accuracy + stacking | E2 hyp1/hyp2 on mirrors | partial (other analysis under way) |
-| C3 pinning helps deep layer | E3 `paper_e3_topsoil_pin.py`; real leave-30-cm-out | field: small loss at 30 cm in 100 of 100 splits, calibration without 30 cm sensors done (6.4), pinning with 15 cm only pending; synthetic: see PR 5 |
+| C3 pinning helps deep layer | E3 `paper_e3_topsoil_pin.py`; real leave-30-cm-out | field: small loss at 30 cm in 100 of 100 splits, and in 99 of 100 when calibrated and pinned with 15 cm only (6.4): not supported in the field; synthetic: see PR 5 |
 | C4 limit without deep TDR | E4 surface vs full, detuned prior | earlier 1-D runs; repeats pending |
 | C5 real held-out skill | E5 real runs, `by_probe` | first runs, EC change maps and the comparison with rain done (6.1-6.7); repeated over 100 splits. Scripts for 6.2-6.5, 6.7 and the splits are not in the repository yet |
 | C6 support-volume mismatch | E6 generator options + `window_m` sweep | missing |
