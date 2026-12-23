@@ -191,10 +191,48 @@ Pinning layer 0 to the TDR-derived EC, computed with the layer-1 Waxman-Smits pa
 splits, by 0.6 % vol in the median (0.9 without temperature correction). The deep-layer gain seen on the synthetic lens
 is therefore not confirmed here; the field data show a small loss. The 15 cm gain is not evidence for EMI, because the
 pinned layer is interpolated from TDR, and even there the pinned run beats the survey mean in only 11 of 100 splits.
-These runs calibrate on both depths. **[TBD: the leave-30-cm-out test, calibrated and pinned with 15 cm only.]**
+These runs calibrate on both depths.
+
+We also test the free run without any 30 cm sensor. Waxman-Smits is calibrated on the 15 cm sensors only and used in both
+layers, and 30 cm theta is predicted at the held-out stations of the same 100 splits (temperature-corrected, RMSE in % vol):
+
+| Prediction of 30 cm theta | Median (5th-95th percentile) |
+| --- | --- |
+| EMI, calibrated on 15 and 30 cm (6.1) | 7.1 (5.6-8.7) |
+| EMI, calibrated on 15 cm only | 7.1 (5.5-8.6) |
+| EMI, not calibrated (prior Waxman-Smits) | 9.3 (7.8-10.9) |
+| Survey mean of the 15 cm calibration sensors (no EMI) | 5.0 (4.1-5.9) |
+| Survey mean of the 30 cm calibration sensors (no EMI) | 5.2 (4.5-6.5) |
+
+Leaving out the 30 cm sensors costs nothing: the paired difference has a median of -0.01 % vol (-0.6 to +0.2). This does not
+show that EMI resolves 30 cm. In 90 of 100 splits the calibration on both depths (6.1) selects a single CS member, whose two layers have the same EC within
+1 %, so the 15 cm relation can only transfer. The mean of the 15 cm sensors predicts 30 cm better than EMI in all 100 splits. Pinning layer 0
+with the 15 cm sensors only was not tested. **[TBD: that run, which is the direct field test of C3.]**
 
 ### 6.5 Layer design
-**[TBD]** interface depth (0.15 / 0.225 / 0.30 m) and 2 vs 3 layers, scored by held-out RMSE.
+We repeat the free inversion with other layer designs and one other solver. To limit the cost, these runs invert only the EMI point
+nearest to each station and those within 0.3 m of it. This leaves 19 stations and 238 station-epoch-depth values, so the baseline is
+repeated on the same points. Theta RMSE at the held-out stations (% vol, temperature-corrected), median and
+5th-95th percentile over 100 station splits; the last column is the median difference with the baseline on the same split:
+
+| Design (interfaces) | Members | 15 cm | 30 cm | Both | Difference |
+| --- | --- | --- | --- | --- | --- |
+| 2 layers, 0.225 m (baseline) | 40 | 8.5 | 7.3 | 7.9 (6.8-8.9) | |
+| 2 layers, 0.15 m | 40 | 8.4 | 7.3 | 7.8 (6.8-8.8) | -0.07 |
+| 2 layers, 0.30 m | 40 | 8.5 | 7.3 | 7.9 (6.8-8.9) | 0.00 |
+| 3 layers, 0.225 and 0.6 m | 80 | 8.5 | 7.3 | 7.9 (6.8-9.0) | 0.00 |
+| 4 layers, 0.3, 0.6 and 1.0 m | 160 | 8.5 | 7.3 | 7.9 (6.8-9.1) | 0.00 |
+| 2 layers, 0.225 m, MCMC | 2 | 8.7 | 7.3 | 8.0 (7.0-9.3) | +0.15 |
+| Survey mean of the calibration stations (no EMI) | | | | 5.2 (4.1-6.0) | |
+
+Neither the number of layers nor the interface depth changes the result, and no design beats the survey mean in any split. This is
+expected when the data do not resolve the layers: over all members, the median EC (at 20 degC) of the two baseline layers is 63 and 72 mS/m,
+and in the 3- and 4-layer runs the medians of the two layers that hold the sensors differ by 6 % or less. The test therefore
+cannot tell which design is right; it only shows that, among these designs, the choice is not what limits the field error. We keep two layers. With
+an interface at 0.15 m both sensors fall in the lower layer, so that design does not separate the depths.
+
+An inversion with a free interface depth failed: the top-layer EC collapsed to a median of 0.3 mS/m and both sensors fell in that
+layer. We do not read it as a result on free interfaces.
 
 ### 6.6 Maps of EC change
 Absolute theta maps are not shown, given 6.1 and 6.3. Figure 10 shows instead the ratio of temperature-corrected EC to
@@ -298,7 +336,7 @@ McLachlan et al. (EMagPy); Romano et al. (2026, Alento Observatory dataset). **[
 | --- | --- | --- |
 | C1 top layer not identifiable | E1 `diagnose_identifiability.py` | done |
 | C2 accuracy + stacking | E2 hyp1/hyp2 on mirrors | partial (other analysis under way) |
-| C3 pinning helps deep layer | E3 `paper_e3_topsoil_pin.py`; real leave-30-cm-out | field: small loss at 30 cm in 100 of 100 splits (6.4), leave-30-cm-out pending; synthetic: see PR 5 |
+| C3 pinning helps deep layer | E3 `paper_e3_topsoil_pin.py`; real leave-30-cm-out | field: small loss at 30 cm in 100 of 100 splits, calibration without 30 cm sensors done (6.4), pinning with 15 cm only pending; synthetic: see PR 5 |
 | C4 limit without deep TDR | E4 surface vs full, detuned prior | earlier 1-D runs; repeats pending |
-| C5 real held-out skill | E5 real runs, `by_probe` | first runs, EC change maps and the comparison with rain done (6.1-6.4, 6.6, 6.7); repeated over 100 splits. Scripts for 6.2-6.3, 6.7 and the splits are not in the repository yet |
+| C5 real held-out skill | E5 real runs, `by_probe` | first runs, EC change maps and the comparison with rain done (6.1-6.7); repeated over 100 splits. Scripts for 6.2-6.5, 6.7 and the splits are not in the repository yet |
 | C6 support-volume mismatch | E6 generator options + `window_m` sweep | missing |
