@@ -20,7 +20,8 @@ whether pinning that layer to an EC derived from shallow TDR improves the deeper
 twin with known truth and on the MFC2 field dataset (7 EMI epochs, 20 TDR stations at 15 and 30 cm),
 and we quantify the error added by the mismatch between the TDR and EMI support volumes. In the field, EC
 follows moisture closely over time at each station, but stable station-to-station differences in EC, not
-explained by topsoil clay, prevent one calibration per layer from mapping absolute moisture between stations.
+explained by topsoil clay, prevent one calibration per layer from mapping absolute moisture between stations. At stations with
+earlier TDR data, a simple water store driven by rain predicts the moisture change at least as well as EC does.
 
 ## 1. Introduction
 
@@ -165,8 +166,7 @@ per station, dominated by the contrast between August and the wetter epochs.
 We then fit ln(theta) against ln(EC) with one slope for all stations and one offset per station, and
 predict each station-epoch from the other epochs. The RMSE is 4.7 % vol at 15 cm (14 stations) and 4.4 % vol at
 30 cm (12 stations), against 6.8 and 6.3 without temperature correction. This needs earlier TDR readings at the
-same station, so it measures monitoring skill, not mapping skill. **[TBD: compare with a TDR-only reference for the
-same task, e.g. the station mean plus the survey anomaly.]**
+same station, so it measures monitoring skill, not mapping skill. Section 6.7 compares it with references that use no EMI.
 
 ### 6.3 Why absolute moisture does not transfer between stations
 We predict each station from the others, with the common slope of 6.2 and the site-based temperatures (18 stations at 15 cm,
@@ -223,14 +223,53 @@ southern parts of the surveyed area. Theta from this run has an RMSE of 6.9 % vo
 *Figure 10. Bulk EC at 20 degC relative to 4 August 2020, at the points with data in both epochs. Soil temperature is
 simulated from on-site air temperature.*
 
+### 6.7 What EC change adds to rain and TDR history
+Section 6.2 predicts single station-epochs. Here we leave out all TDR of one epoch in turn and predict it at the stations that have
+at least three other epochs (146 station-epoch-depth values, both depths together). Each method starts from the station's mean over its other
+epochs and adds a change, scaled with one slope per depth fitted on the other six epochs, except the last three rows of the
+table, which take the change directly from TDR or from the water balance. Rain and reference evapotranspiration
+(ET0) come from the weather station used for soil temperature. Theta RMSE in % vol (Figure 11):
+
+| Change taken from | TDR used | All 7 epochs | 5 wetter | 2 August |
+| --- | --- | --- | --- | --- |
+| None (station mean) | other epochs | 10.3 | 8.0 | 13.5 |
+| EC of the station | other epochs | 4.7 | 5.0 | 3.9 |
+| EC averaged over the other stations | other epochs | 3.5 | 3.6 | 3.5 |
+| Rain, weighted recent rain minus ET0 | other epochs | 7.9 | 9.5 | 3.7 |
+| Rain, simple water store | other epochs | 3.0 | 3.1 | 2.8 |
+| Simple water store and field EC | other epochs | 3.2 | 3.4 | 2.9 |
+| TDR of the other stations on the same day | other epochs, other stations that day | 3.8 | 3.2 | 4.6 |
+| Usual theta at that date | also daily, 2016 to Aug 2020 | 2.5 | 2.7 | 2.1 |
+| Rain, water balance fitted per sensor | also daily, 2016 to Aug 2020 | 1.7 | 1.4 | 2.1 |
+
+The field-averaged EC change predicts better than the change at the station itself, so the useful signal is the change of
+the whole field and not its spatial detail. Rain gives that change at least as well. A water store filled by rain, emptied
+by ET0 in proportion to its content and capped at its capacity has a lower RMSE than EC in 5 of 7 epochs, with the same TDR data. Its capacity is chosen
+without the predicted epoch; it is 300 mm in all cases, the largest value tested, and a fixed 100 mm gives 3.3 % vol. We added this
+store after the weighted-rain index had failed; that index has no upper limit and keeps rising in winter when the soil is already wet.
+With the daily record before the first survey, the usual theta at the same date (+-15 days) and a six-parameter water balance both do better
+than EC. Adding EC to the store or to the water balance (2.1 % vol) does not lower the error.
+
+With seven epochs, two of them in August, the small differences are uncertain: resampling the epochs gives a 5-95 % range of -0.8 to
+-0.2 % vol for the store minus field EC. The test covers only stations with TDR history. It does not show what EC adds
+where there are no sensors, and 6.3 found no usable spatial pattern in EC.
+
+![Figure 11](figures/fig11_rain_vs_emi.png)
+
+*Figure 11. Theta RMSE for an epoch without TDR, at stations known from other epochs. Lines: all seven epochs. Dots: single
+epochs, open for the two August ones.*
+
 ## 7. Discussion
 
 - When are shallow sensors worth integrating, and what they cannot fix (uncalibrated deep petrophysics). The
   synthetic lens favours pinning; in the field it makes the deeper layer slightly worse (6.4).
 - **Time versus space.** At MFC2, EC carries the moisture signal in time (6.2) but its spatial pattern is dominated
   by stable differences unrelated to 0-30 cm moisture (6.3). One Waxman-Smits curve per layer mixes the two, which
-  gives the wet bias in August and the dry bias in the wetter epochs. The usable product is change relative to a reference state;
+  gives the wet bias in August and the dry bias in the wetter epochs. What EMI measures here is change relative to a reference state;
   absolute mapping needs a covariate for the stable contrast, and topsoil clay is not one here.
+- **Added value of EMI.** At stations with TDR history, rain predicts the change in moisture as well as EC or better (6.7).
+  EMI would have to show its value where there are no sensors, or through spatial differences in the change; neither
+  is demonstrated here.
 - **Support-volume mismatch.** The TDR area of influence is far smaller than the EMI footprint, so each
   calibration pair carries a representativeness error: small-scale moisture variability seen by the probe
   but averaged out by EMI, plus the vertical mismatch between a 15 cm point and a 0-0.225 m layer. This
@@ -261,5 +300,5 @@ McLachlan et al. (EMagPy); Romano et al. (2026, Alento Observatory dataset). **[
 | C2 accuracy + stacking | E2 hyp1/hyp2 on mirrors | partial (other analysis under way) |
 | C3 pinning helps deep layer | E3 `paper_e3_topsoil_pin.py`; real leave-30-cm-out | field: small loss at 30 cm in 100 of 100 splits (6.4), leave-30-cm-out pending; synthetic: see PR 5 |
 | C4 limit without deep TDR | E4 surface vs full, detuned prior | earlier 1-D runs; repeats pending |
-| C5 real held-out skill | E5 real runs, `by_probe` | first runs and EC change maps done (6.1-6.4, 6.6); repeated over 100 splits. Scripts for 6.2-6.3 and the splits are not in the repository yet |
+| C5 real held-out skill | E5 real runs, `by_probe` | first runs, EC change maps and the comparison with rain done (6.1-6.4, 6.6, 6.7); repeated over 100 splits. Scripts for 6.2-6.3, 6.7 and the splits are not in the repository yet |
 | C6 support-volume mismatch | E6 generator options + `window_m` sweep | missing |
