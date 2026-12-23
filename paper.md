@@ -240,8 +240,15 @@ and in the 3- and 4-layer runs the medians of the two layers that hold the senso
 cannot tell which design is right; it only shows that, among these designs, the choice is not what limits the field error. We keep two layers. With
 an interface at 0.15 m both sensors fall in the lower layer, so that design does not separate the depths.
 
-An inversion with a free interface depth failed: the top-layer EC collapsed to a median of 0.3 mS/m and both sensors fell in that
-layer. We do not read it as a result on free interfaces.
+With a free interface depth the result is worse. The held-out RMSE on the same splits is 12.5 (11.3-13.7) for 2 layers with MCMC and 9.2 (8.1-26.9)
+for 3 layers with L-BFGS-B. The inverted soil is also not credible: the median top-layer EC (at 20 degC) falls to 0.3-2.6 mS/m in these two runs
+and in a third one (2 layers, L-BFGS-B), and the first interface moves to 0.33-0.42 m, below both sensors. A single coil spacing gives no
+control on a shallow interface, so we keep it fixed.
+
+Three further tests use the same points. With 2, 3 or 4 layers, calibrating sigma_w and sigma_s is best (7.9), against 9.8 with no free
+parameter, 8.4 with sigma_s and m, and 8.7 with all four. The 2-layer baseline gives nearly the same RMSE for every validation split
+(7.5-7.9), and 7.6 when it is scored on its own calibration data, so overfitting does not explain the field error. A calibration that
+varies in space (kernel radius 1-60 m) lowers the RMSE by 0.1 at most.
 
 ### 6.6 Maps of EC change
 Absolute theta maps are not shown, given 6.1 and 6.3. Figure 10 shows instead the ratio of temperature-corrected EC to
