@@ -73,7 +73,9 @@ def load_tdr_dataframe(tdr_dir: str, coord_file: str):
     if not os.path.exists(tdr_dir):
         raise FileNotFoundError(f"TDR directory not found: {tdr_dir}")
 
-    tdr_files = [f for f in os.listdir(tdr_dir) if f.endswith('.xlsx')]
+    # Sorted: the station numbering, and so every seeded by_probe split, follows this order,
+    # and os.listdir returns a different one on each computer.
+    tdr_files = sorted(f for f in os.listdir(tdr_dir) if f.endswith('.xlsx'))
     if not tdr_files:
         raise FileNotFoundError(f"No TDR data spreadsheets found in {tdr_dir}")
 
