@@ -399,13 +399,15 @@ def gp_spread(values, noise_sd, sx, sy, tx, ty, prior_mean: float) -> GPFit:
 
 def spread_station_params(sf: StationFits, tx: Sequence[float], ty: Sequence[float] | None,
                           method: str, pooled: np.ndarray, *, power: float = 2.0,
-                          gp_out: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
+                          ws_bounds: dict | None = None, gp_out: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Per-target parameters ``(4, n_layers, n_targets)`` and ``fallback (n_layers, n_targets)``.
 
     ``voronoi``: the value of the nearest fitted station of the horizon. ``idw``: inverse
     distance weights ``1/d**power`` over the fitted stations (a target on a station takes its
     value). ``gp``: ``sigma_s`` by :func:`gp_spread` (other free parameters, if any, by idw); the
-    per-horizon ``GPFit`` goes to ``gp_out[layer]`` when a dict is given. Targets of a horizon without any fitted station take the pooled value
+    per-horizon ``GPFit`` goes to ``gp_out[layer]`` when a dict is given. The kriged ``sigma_s`` is
+    limited to ``ws_bounds`` (pass the ones given to :func:`fit_stations`; None = the defaults);
+    ``GPFit.mean`` keeps the values before that limit. Targets of a horizon without any fitted station take the pooled value
     (``fallback`` True). Distances are 2-D Euclidean (1-D when ``ty`` is None).
     """
     if method not in STATION_METHODS:
@@ -433,7 +435,7 @@ def spread_station_params(sf: StationFits, tx: Sequence[float], ty: Sequence[flo
                 nsd = (sf.sigma_s_sd[layer, ok] if sf.sigma_s_sd is not None
                        else np.zeros(int(ok.sum())))
                 g = gp_spread(vals[3], nsd, sf.x[ok], sf.y[ok], tx, ty, prior_mean=float(pooled[layer, 3]))
-                lo, hi = EMmethod.resolve_ws_bounds(None)
+                lo, hi = EMmethod.resolve_ws_bounds(ws_bounds)
                 params[3, layer, :] = np.clip(g.mean, lo[3], hi[3])
                 if gp_out is not None:
                     gp_out[layer] = g
@@ -482,7 +484,8 @@ def build_station_mapping(avg_model: np.ndarray, global_fit, *, method: str, poi
     tx = np.asarray(point_x, dtype=float)
     ty = None if point_y is None else np.asarray(point_y, dtype=float)
     gp_out: dict = {}
-    params, fallback = spread_station_params(sf, tx, ty, method, pooled, power=power, gp_out=gp_out)
+    params, fallback = spread_station_params(sf, tx, ty, method, pooled, power=power,
+                                             ws_bounds=ws_bounds, gp_out=gp_out)
     return SpatialMapping(theta=lmap.theta_from_params(avg, params), bandwidth=float("nan"),
                           params=params, fallback=fallback, localized_fit=None,
                           method=method, station_fits=sf, power=float(power), pooled=pooled,
@@ -539,7 +542,8 @@ def loso_predictions(obs: ProbeObs, n_layers: int, *, methods: Sequence[str] = S
             if method == "global":
                 params = np.repeat(pooled.T[:, :, None], 1, axis=2)
             elif method in STATION_METHODS:
-                params, _ = spread_station_params(sf, [hx], [hy], method, pooled, power=power)
+                params, _ = spread_station_params(sf, [hx], [hy], method, pooled, power=power,
+                                                  ws_bounds=ws_bounds)
             else:                                           # localized
                 fits = EMmethod.calibrate_petrophysical_relationship_localized(
                     models=np.asarray(avg_model, dtype=float)[np.newaxis],
