@@ -227,9 +227,12 @@ def _run_station_mapping(reporter, *, selected_output, averaged_models, method, 
     reporter.metric("Step 5 — per-station fits on a bound", f"{n_bound} of {n_fit}")
     reporter.metric(f"Step 5 — {method} vs global map, mean |dθ|", f"{diff:.5f} m³/m³")
     for layer, g in sorted((mapping.gp or {}).items()):
+        ss_map = mapping.params[3, layer]                  # the saved map, after the sigma_s limits
+        n_cut = int(np.sum(~np.isclose(ss_map, g.mean)))
         reporter.log(f"[STEP 5] GP sigma_s, Hz {layer}: length scale {g.ell:.0f} m, sill std {g.sill_sd:.1f} mS/m, "
-                     f"extra nugget std {g.tau_sd:.1f} mS/m; map range {np.min(g.mean):.0f}-{np.max(g.mean):.0f} "
-                     f"mS/m, posterior std {np.min(g.sd):.0f}-{np.max(g.sd):.0f} mS/m.")
+                     f"extra nugget std {g.tau_sd:.1f} mS/m; map range {np.min(ss_map):.0f}-{np.max(ss_map):.0f} "
+                     f"mS/m, posterior std {np.min(g.sd):.0f}-{np.max(g.sd):.0f} mS/m; "
+                     f"{n_cut} of {ss_map.size} points cut to a sigma_s limit.")
         reporter.metric(f"Step 5 — GP sigma_s Hz {layer} (ell / sill / tau)",
                         f"{g.ell:.0f} m / {g.sill_sd:.1f} / {g.tau_sd:.1f} mS/m")
     if sf.sigma_s_sd is not None:

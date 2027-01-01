@@ -364,3 +364,59 @@ def test_fit_stations_reports_sigma_s_sd_and_gp_mapping():
     out = {}
     params, fb = wss.spread_station_params(sf, obs.x, obs.y, "gp", pooled, gp_out=out)
     assert params.shape == (4, 1, len(obs.x)) and 0 in out and not fb.any()
+
+
+def _gp_map(ws_bounds, **kw):
+    """Stations at 100 (west) and 300 mS/m (east), fitted within [0, 400], kriged with ``ws_bounds``."""
+    _, obs = _obs(ss=np.where(X < 100.0, 100.0, 300.0))
+    pooled = _pooled(150.0)
+    sf = wss.fit_stations(obs, pooled, shrinkage=0.0, ws_bounds={"sigma_s": [0.0, 400.0]})
+    out = {}
+    params, _ = wss.spread_station_params(sf, X, None, "gp", pooled, gp_out=out, **kw,
+                                          **({} if ws_bounds is None else {"ws_bounds": ws_bounds}))
+    return params[3, 0], out[0].mean
+
+
+def test_gp_map_follows_the_scenario_sigma_s_bounds():
+    wide, mean = _gp_map({"sigma_s": [0.0, 400.0]})
+    assert wide.max() > 250.0 and np.allclose(wide, mean)        # wider limits: nothing is cut
+    narrow, _ = _gp_map({"sigma_s": [95.0, 150.0]})
+    assert np.allclose(narrow, np.clip(mean, 95.0, 150.0))
+    for bounds in (None, {"a": [0.2, 5.0]}):                     # sigma_s not overridden: [0, 200] as before
+        default, _ = _gp_map(bounds)
+        assert np.allclose(default, np.clip(mean, 0.0, 200.0)) and default.max() == 200.0
+
+
+def test_loso_gp_uses_the_scenario_bounds(monkeypatch):
+    seen = []
+    real = wss.spread_station_params
+    monkeypatch.setattr(wss, "spread_station_params",
+                        lambda *a, **k: seen.append(k.get("ws_bounds")) or real(*a, **k))
+    _, obs = _obs()
+    bounds = {"sigma_s": [0.0, 400.0]}
+    wss.loso_predictions(obs, 1, methods=["gp"], lab_p0=np.array([A, M, SW, 50.0]),
+                         fixed_params={"a": True, "m": True, "sigma_w": True}, ws_bounds=bounds)
+    assert len(seen) == NX and all(b == bounds for b in seen)
+
+
+@pytest.mark.parametrize("ss_max", [200.0, 400.0])
+def test_step5_gp_log_gives_the_range_of_the_saved_map(ss_max):
+    from steps import step5_selection as s5
+    ec, obs = _obs(ss=np.where(X < 100.0, 100.0, 300.0))
+    gfit = SimpleNamespace(horizon_fits=[SimpleNamespace(a=A, m=M, sigma_w=SW, sigma_s=150.0,
+                                                         is_calibrated=True)])
+    so = SimpleNamespace(K=1, best_fit=gfit, theta_calc=np.zeros((NT, NX, 1)))
+    logs = []
+    mp = s5.run_step5_localized_mapping(
+        SimpleNamespace(log=logs.append, metric=lambda k, v: None), selected_output=so,
+        averaged_models=[ec], requested_mode=None, bandwidth=None, bandwidth_source="", point_x=X,
+        point_y=None, sample_positions=obs.pos, sample_times=obs.time, theta_obs=obs.theta,
+        probe_layer_indices=[0] * len(obs), lab_p0=None, fixed_params=None, theta_obs_std=None,
+        ws_bounds={"sigma_s": [0.0, ss_max]}, ws_spatial="gp", sensor_ids=None, output_dir=None,
+        spatial_shrinkage=0.0)
+    ss = mp.params[3, 0]
+    line = next(s for s in logs if "GP sigma_s, Hz 0" in s)
+    n_cut = int(np.sum(mp.gp[0].mean > ss_max) + np.sum(mp.gp[0].mean < 0.0))
+    assert f"map range {ss.min():.0f}-{ss.max():.0f} mS/m" in line
+    assert f"{n_cut} of {NX} points cut to a sigma_s limit" in line
+    assert ss.max() <= ss_max and (ss.max() > 250.0) == (ss_max == 400.0)
